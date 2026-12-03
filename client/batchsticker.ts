@@ -6,7 +6,6 @@
 import { esc, openWin, toast, api } from './ui.ts';
 import { margBar } from './margui.ts';
 import { barcode128Svg } from './jeweltag.ts';
-import { agroQrSvg, encodeAgroQr } from './agrotag.ts';
 import type { Item } from './masters.ts';
 
 export interface StickerBatch {
@@ -19,7 +18,7 @@ const FIELDS: { k: FieldKey; label: string }[] = [
   { k: 'company', label: 'Company Name' }, { k: 'name', label: 'Item Name' }, { k: 'pack', label: 'Packing' },
   { k: 'code', label: 'Item Code' }, { k: 'batch', label: 'Batch No.' }, { k: 'unique', label: 'Unique Batch No.' },
   { k: 'mrp', label: 'M.R.P.' }, { k: 'sale', label: 'Sale Price' }, { k: 'mfg', label: 'Mfg. Date' },
-  { k: 'exp', label: 'Expiry Date' }, { k: 'custom', label: 'Custom Text' }, { k: 'barcode', label: 'QR / Barcode' },
+  { k: 'exp', label: 'Expiry Date' }, { k: 'custom', label: 'Custom Text' }, { k: 'barcode', label: 'Barcode' },
 ];
 
 interface Layout {
@@ -28,7 +27,6 @@ interface Layout {
   width: number; height: number;            // mm, one sticker
   font: number;                             // pt
   align: 'left' | 'center' | 'right';
-  codeType: 'qr' | 'barcode';
   bcHeight: number;                         // mm
   bcWidth: number;                          // % of sticker width
   bcPos: 'bottom' | 'top' | 'right';
@@ -37,11 +35,11 @@ interface Layout {
   gap: number;                              // mm between stickers
   perRow: number; rowsPerPage: number;
 }
-const LS_KEY = 'fl.stickerLayout.v2';
+const LS_KEY = 'fl.stickerLayout.v1';
 const DEFAULT: Layout = {
   fields: { company: true, name: true, pack: true, code: false, batch: true, unique: true, mrp: true, sale: true, mfg: false, exp: true, custom: false, barcode: true },
   customText: '', companyText: '',
-  width: 50, height: 25, font: 7, align: 'left', codeType: 'qr', bcHeight: 13, bcWidth: 90, bcPos: 'right',
+  width: 50, height: 25, font: 7, align: 'left', bcHeight: 7, bcWidth: 90, bcPos: 'bottom',
   margin: 1.2, pageMargin: 0, gap: 2, perRow: 2, rowsPerPage: 1,
 };
 function loadLayout(): Layout {
@@ -110,33 +108,14 @@ function stickerHtml(d: StickerData, L: Layout): string {
   if (dates.length) lines.push(line(dates.join(' &nbsp;')));
   if (F.custom && d.custom) lines.push(line(esc(d.custom)));
 
-  let bc = '';
-  if (F.barcode) {
-    if (L.codeType === 'qr') {
-      const qrText = encodeAgroQr({
-        company: d.company,
-        name: `${d.name}${d.pack ? ` ${d.pack}` : ''}`,
-        batch: d.batch,
-        exp: d.exp,
-        rate: d.sale,
-        code: d.unique,
-      });
-      const maxQr = Math.max(6, L.height - L.margin * 2 - 2.5);
-      const qrMm = Math.min(L.bcHeight, L.bcPos === 'right' ? maxQr : Math.max(6, L.height * 0.45));
-      bc = `<div class="bc" style="text-align:center;${L.bcPos === 'right' ? '' : L.align === 'center' ? 'margin:0 auto;' : L.align === 'right' ? 'margin-left:auto;' : ''}">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" style="width:${qrMm}mm;height:${qrMm}mm;display:block;margin:0 auto" shape-rendering="crispEdges">${agroQrSvg(qrText, 0, 0, 100)}</svg>
-        <div class="bct">${esc(d.unique)}</div></div>`;
-    } else {
-      bc = `<div class="bc" style="width:${L.bcPos === 'right' ? '100%' : `${L.bcWidth}%`};${L.align === 'center' ? 'margin:0 auto;' : L.align === 'right' ? 'margin-left:auto;' : ''}">
-        <div style="height:${L.bcHeight}mm">${barcode128Svg(d.unique, 40, 1)}</div>
-        <div class="bct">${esc(d.unique)}</div></div>`;
-    }
-  }
-  const text = `<div class="tx" style="text-align:${L.align};flex:1;min-width:0">${lines.join('')}</div>`;
+  const bc = F.barcode ? `<div class="bc" style="width:${L.bcPos === 'right' ? '100%' : `${L.bcWidth}%`};${L.align === 'center' ? 'margin:0 auto;' : L.align === 'right' ? 'margin-left:auto;' : ''}">
+      <div style="height:${L.bcHeight}mm">${barcode128Svg(d.unique, 40, 1)}</div>
+      <div class="bct">${esc(d.unique)}</div></div>` : '';
+  const text = `<div class="tx" style="text-align:${L.align}">${lines.join('')}</div>`;
   const dir = L.bcPos === 'right' ? 'row' : 'column';
   const body = !bc ? text : L.bcPos === 'top' ? bc + text : text + bc;
-  return `<div class="stk" style="width:${L.width}mm;height:${L.height}mm;padding:${L.margin}mm;font-size:${L.font}pt;flex-direction:${dir};gap:${L.bcPos === 'right' ? '1.5mm' : '0'};">${
-    L.bcPos === 'right' && bc ? `${text}<div style="flex-shrink:0;display:flex;align-items:center;justify-content:center">${bc}</div>` : body}</div>`;
+  return `<div class="stk" style="width:${L.width}mm;height:${L.height}mm;padding:${L.margin}mm;font-size:${L.font}pt;flex-direction:${dir};">${
+    L.bcPos === 'right' && bc ? `${text}<div style="width:40%;display:flex;align-items:center">${bc}</div>` : body}</div>`;
 }
 
 const STICKER_CSS = `
@@ -233,8 +212,7 @@ export async function openBatchStickerPrinting(it: Item, batches: StickerBatch[]
           ${num('width', 'Width (mm)')}${num('height', 'Height (mm)')}
           ${num('font', 'Font Size (pt)')}
           <label class="bk-f"><span>Text Align</span><select data-s="align">${['left', 'center', 'right'].map((a) => `<option${L.align === a ? ' selected' : ''}>${a}</option>`).join('')}</select></label>
-          <label class="bk-f"><span>Code Type</span><select data-s="codeType"><option value="qr"${L.codeType === 'qr' ? ' selected' : ''}>QR Code</option><option value="barcode"${L.codeType === 'barcode' ? ' selected' : ''}>Barcode</option></select></label>
-          ${num('bcHeight', 'QR / Barcode Size (mm)')}${num('bcWidth', 'Barcode Width (%)', '5', '20')}
+          ${num('bcHeight', 'Barcode Height (mm)')}${num('bcWidth', 'Barcode Width (%)', '5', '20')}
           <label class="bk-f"><span>Barcode Position</span><select data-s="bcPos">${['bottom', 'top', 'right'].map((a) => `<option${L.bcPos === a ? ' selected' : ''}>${a}</option>`).join('')}</select></label>
           ${num('margin', 'Sticker Margin (mm)', '0.1')}
           ${num('perRow', 'Stickers per Row', '1', '1')}${num('rowsPerPage', 'Rows per Page', '1', '1')}
