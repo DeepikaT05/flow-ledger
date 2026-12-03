@@ -2,8 +2,10 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import type { SQLInputValue } from 'node:sqlite';
-import { db, sysDb, tx, sysLedger, SYS, dataDir, companyRow, companyDb, currentFy, hashPassword, type Row } from './db.ts';
+import { db, sysDb, tx, sysLedger, SYS, dataDir, companyRow, companyDb, currentFy, hashPassword, generateUniqueCompanyCode, previewNextLedgerCodes, createLedgerAtomic, migrateCompanyAndLedgerCodes, activeCompanyId, type Row } from './db.ts';
 import { registerTagPrint } from './tagprint.ts';
+import { companyZip, allCompaniesZip } from './exportzip.ts';
+import type { CompanyRow } from './db.ts';
 import { authMiddleware, registerAuthRoutes, maskCost, authOf, can, bindCompany, setSessionCompany, setSessionYear, canOpenCompany } from './auth.ts';
 
 const app = express();
@@ -44,12 +46,17 @@ app.get('/api/company', h((req) => {
   const c = db.prepare('SELECT * FROM company WHERE id=1').get() as Row;
   const y = db.prepare('SELECT * FROM company_years WHERE id=?').get(authOf(req).yearId ?? -1) as Row | undefined;
   // COMPANY CREATION's Working Style / Selection decide how batches are taken in bills.
-  const det = JSON.parse(String((companyRow(authOf(req).companyId) as { details?: string } | undefined)?.details ?? '{}')) as Record<string, string>;
+  const sysCo = companyRow(authOf(req).companyId);
+  const det = JSON.parse(String((sysCo as { details?: string } | undefined)?.details ?? '{}')) as Record<string, string>;
   const style = det.style_alt || 'Self-Secondary';
-  return { ...c, company_id: authOf(req).companyId, working_style: style, business_type: det.business ?? '',
+  return { ...c, company_id: authOf(req).companyId, company_code: sysCo?.company_code ?? '', working_style: style, business_type: det.business ?? '',
     ...(y ? { fy_start: y.fy_start, fy_end: y.fy_end, year_code: y.code } : {}) };
 }));
 app.put('/api/company', h((req) => {
+  const sysCo = companyRow(authOf(req).companyId);
+  if (req.body?.company_code !== undefined && String(req.body.company_code) !== String(sysCo?.company_code ?? '')) {
+    throw new Error('Company Code is permanent and cannot be modified');
+  }
   const c = req.body;
   db.prepare('UPDATE company SET name=?,address1=?,address2=?,gstin=?,state=?,email=?,phone=? WHERE id=1')
     .run(c.name, c.address1 ?? '', c.address2 ?? '', c.gstin ?? '', c.state ?? '', c.email ?? '', c.phone ?? '');
@@ -65,11 +72,76 @@ app.get('/api/licence', h(() => {
   return { user: c?.name ?? '' };
 }));
 // Only the companies this user may open (SuperAdmin ▸ Users ▸ Company access).
+const sharedLedgerCompanyIds = (targetCompanyId: number): number[] =>
+  (sysDb.prepare('SELECT source_company_id FROM company_ledger_shares WHERE target_company_id=? ORDER BY source_company_id').all(targetCompanyId) as { source_company_id: number }[])
+    .map((r) => r.source_company_id);
+
+const sharedLedgerCompanyIdsForUser = (userId: number, targetCompanyId: number): number[] => {
+  const u = sysDb.prepare('SELECT shared_ledger_mode FROM users WHERE id=?').get(userId) as { shared_ledger_mode?: string } | undefined;
+  if (u?.shared_ledger_mode === 'CUSTOM') {
+    return (sysDb.prepare('SELECT source_company_id FROM user_ledger_shares WHERE user_id=? ORDER BY source_company_id').all(userId) as { source_company_id: number }[])
+      .map((r) => r.source_company_id)
+      .filter((id) => id !== targetCompanyId);
+  }
+  return sharedLedgerCompanyIds(targetCompanyId);
+};
+
+const isLedgerShareAllowed = (userId: number, targetCompanyId: number, sourceCompanyId: number): boolean =>
+  sourceCompanyId !== targetCompanyId && sharedLedgerCompanyIdsForUser(userId, targetCompanyId).includes(sourceCompanyId);
+
+const companyLabel = (c: { name: unknown; company_code?: unknown; station?: unknown }) => (c.company_code ? `${c.name}-${c.company_code}` : String(c.name));
+
+/** Returns the database to read for a ledger request (supports view-only ?company_id= when shared by SuperAdmin, or any company for SuperAdmin). */
+function resolveLedgerReadDb(req: express.Request) {
+  const a = authOf(req);
+  const curId = Number(a.companyId || 0);
+  const reqId = Number(req.query.company_id || 0);
+  if (!reqId || reqId === curId) return db;
+  if (!a.isSuper && (!curId || !isLedgerShareAllowed(a.userId, curId, reqId))) {
+    throw new Error('Access denied — this company ledger is not shared');
+  }
+  const c = companyRow(reqId);
+  if (!c) throw new Error('Source company not found');
+  return companyDb(c);
+}
+
+/** Returns the database to write for a ledger request (allows SuperAdmin to edit cross-company ledgers via ?company_id=). */
+function resolveLedgerWriteDb(req: express.Request) {
+  const a = authOf(req);
+  const curId = Number(a.companyId || 0);
+  const reqId = Number(req.query.company_id || 0);
+  if (!reqId || reqId === curId) return db;
+  if (!a.isSuper) throw new Error('Access denied — only SuperAdmin can modify another company\'s ledger');
+  const c = companyRow(reqId);
+  if (!c) throw new Error('Source company not found');
+  return companyDb(c);
+}
+
 app.get('/api/companies', h((req) => (sysDb.prepare('SELECT * FROM companies ORDER BY name').all() as Row[])
   .filter((c) => canOpenCompany(authOf(req), Number(c.id))).map((c) => {
   const { pw_salt: _s, pw_hash: _h, ...det } = JSON.parse(String(c.details ?? '{}')) as Record<string, string>;
-  return { ...c, business_type: det.business || '', details: JSON.stringify({ ...det, has_password: _h ? '1' : '' }) };
+  const shared_ledger_company_ids = sharedLedgerCompanyIds(Number(c.id));
+  return { ...c, business_type: det.business || '', details: JSON.stringify({ ...det, has_password: _h ? '1' : '' }), shared_ledger_company_ids };
 })));
+
+app.put('/api/companies/:id/ledger-shares', h((req) => {
+  const c = companyRow(req.params.id);
+  if (!c) throw new Error('Company not found');
+  const raw: unknown[] = Array.isArray(req.body?.source_company_ids) ? req.body.source_company_ids : [];
+  const validIds = new Set((sysDb.prepare('SELECT id FROM companies').all() as { id: number }[]).map((x) => x.id));
+  const ids: number[] = [...new Set(raw.map(Number).filter((id) => Number.isInteger(id) && id > 0 && id !== Number(c.id) && validIds.has(id)))];
+  sysDb.exec('BEGIN');
+  try {
+    sysDb.prepare('DELETE FROM company_ledger_shares WHERE target_company_id=?').run(c.id);
+    const ins = sysDb.prepare('INSERT INTO company_ledger_shares (target_company_id, source_company_id) VALUES (?, ?)');
+    for (const sid of ids) ins.run(c.id, sid);
+    sysDb.exec('COMMIT');
+  } catch (e) {
+    sysDb.exec('ROLLBACK');
+    throw e;
+  }
+  return { ok: true, source_company_ids: ids };
+}));
 const companyFields = (b: Record<string, unknown>) => {
   const name = String(b.name ?? '').trim().toUpperCase();
   if (!name) throw new Error('Company name is required');
@@ -96,6 +168,9 @@ const companyDetails = (b: Record<string, unknown>, old = '{}') => {
 };
 const isDate = (s: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(String(s)) && !Number.isNaN(Date.parse(String(s)));
 app.post('/api/companies', h((req) => {
+  if (req.body?.company_code !== undefined && String(req.body.company_code).trim() !== '') {
+    throw new Error('Company Code is auto-generated and cannot be set manually');
+  }
   const f = companyFields(req.body ?? {});
   const det = companyDetails(req.body ?? {});
   let fy = currentFy();
@@ -104,23 +179,40 @@ app.post('/api/companies', h((req) => {
     fy = String(req.body.fy_start);
     fyEnd = isDate(req.body?.fy_end) && String(req.body.fy_end) > fy ? String(req.body.fy_end) : `${Number(fy.slice(0, 4)) + 1}-03-31`;
   }
-  const file = `companies/c${Date.now().toString(36)}.db`;
-  const r = sysDb.prepare('INSERT INTO companies (name,station,address1,address2,gstin,state,file,details) VALUES (?,?,?,?,?,?,?,?)').run(...f, file, JSON.stringify(det));
-  const c = companyRow(r.lastInsertRowid)!;
+  const file = `companies/c${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}.db`;
+  let newId = 0;
+  let companyCode = '';
+  for (let attempt = 0; attempt < 20; attempt++) {
+    companyCode = generateUniqueCompanyCode();
+    try {
+      const r = sysDb.prepare('INSERT INTO companies (name,station,address1,address2,gstin,state,file,details,company_code) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(...f, file, JSON.stringify(det), companyCode);
+      newId = Number(r.lastInsertRowid);
+      break;
+    } catch (e) {
+      if (!/UNIQUE constraint failed/i.test((e as Error).message)) throw e;
+    }
+  }
+  if (!newId) throw new Error('Failed to generate a unique Company Code');
+  const c = companyRow(newId)!;
   const d = companyDb(c);   // creates the file: groups, system ledgers, first year
-  d.prepare('UPDATE company SET fy_start=?, fy_end=?, email=?, phone=? WHERE id=1').run(fy, fyEnd, det.email ?? '', det.phone ?? '');
+  migrateCompanyAndLedgerCodes(c.id);
+  d.prepare('UPDATE company SET name=?, fy_start=?, fy_end=?, email=?, phone=? WHERE id=1').run(companyLabel(c), fy, fyEnd, det.email ?? '', det.phone ?? '');
   d.prepare("UPDATE company_years SET fy_start=?, fy_end=? WHERE code='A01'").run(fy, fyEnd);
-  return { id: c.id };
+  return { id: c.id, company_code: companyCode };
 }));
 app.put('/api/companies/:id', h((req) => {
   const c = companyRow(req.params.id);
   if (!c) throw new Error('Company not found');
+  if (req.body?.company_code !== undefined && String(req.body.company_code) !== String(c.company_code ?? '')) {
+    throw new Error('Company Code is permanent and cannot be modified');
+  }
   const f = companyFields(req.body ?? {});
   const det = companyDetails(req.body ?? {}, (c as { details?: string }).details);
   sysDb.prepare('UPDATE companies SET name=?,station=?,address1=?,address2=?,gstin=?,state=?,details=? WHERE id=?').run(...f, JSON.stringify(det), c.id);
   companyDb(c).prepare('UPDATE company SET name=?,address1=?,address2=?,gstin=?,state=?,email=?,phone=? WHERE id=1')
-    .run(f[1] ? `${f[0]}-${f[1]}` : f[0], f[2], f[3], f[4], f[5], det.email ?? '', det.phone ?? '');
-  return { ok: true };
+    .run(c.company_code ? `${f[0]}-${c.company_code}` : f[0], f[2], f[3], f[4], f[5], det.email ?? '', det.phone ?? '');
+  return { ok: true, company_code: c.company_code };
 }));
 /** C — BACKUP OF FINANCIAL YEAR: a full copy of the company file in data/backup/. */
 app.post('/api/companies/:id/backup', h((req) => {
@@ -129,11 +221,35 @@ app.post('/api/companies/:id/backup', h((req) => {
   const d = companyDb(c);
   mkdirSync(join(dataDir, 'backup'), { recursive: true });
   const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
-  const file = `backup/${(c.station || c.name).replace(/[^A-Za-z0-9]+/g, '_')}-${stamp}.db`;
+  const file = `backup/${(c.company_code || c.name).replace(/[^A-Za-z0-9]+/g, '_')}-${stamp}.db`;
   d.exec(`VACUUM INTO '${join(dataDir, file).replace(/'/g, "''")}'`);
   d.prepare("UPDATE company_years SET backup_upto=date('now','localtime')").run();
   return { file: `data/${file}` };
 }));
+/** Data export ZIP of one company (CSV + Tally XML + Marg sheets + JSON + .db backup). */
+app.get('/api/companies/:id/export-zip', (req, res) => {
+  try {
+    const c = companyRow(req.params.id);
+    if (!c) throw new Error('Company not found');
+    if (!canOpenCompany(authOf(req), Number(c.id))) { res.status(403).json({ error: 'Access denied — this company is not allowed for your user' }); return; }
+    const z = companyZip(c);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${z.name}"`);
+    res.send(z.data);
+  } catch (e) { res.status(400).json({ error: (e as Error).message }); }
+});
+/** One ZIP with the ZIP of every company the user can open. */
+app.get('/api/companies/export/all', (req, res) => {
+  try {
+    const a = authOf(req);
+    const list = (sysDb.prepare('SELECT * FROM companies ORDER BY name').all() as unknown as CompanyRow[]).filter((c) => canOpenCompany(a, Number(c.id)));
+    if (!list.length) throw new Error('No company to export');
+    const stamp = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="FlowLedger_All_Companies_${stamp}.zip"`);
+    res.send(allCompaniesZip(list));
+  } catch (e) { res.status(400).json({ error: (e as Error).message }); }
+});
 /** E — NEW FINANCIAL YEAR: adds the year after the latest one. */
 app.post('/api/companies/:id/new-year', h((req) => {
   const c = companyRow(req.params.id);
@@ -228,7 +344,17 @@ app.get('/api/ledgers', h((req) => {
   }
   return db.prepare(`${LEDGER_BAL} ORDER BY l.name`).all();
 }));
-app.get('/api/ledgers/:id', h((req) => db.prepare(`${LEDGER_BAL} WHERE l.id=?`).get(req.params.id)));
+app.get('/api/ledgers/next-code', h((req) => {
+  const companyId = Number(authOf(req).companyId || activeCompanyId());
+  if (!companyId) throw new Error('Select a company first');
+  return previewNextLedgerCodes(companyId);
+}));
+app.get('/api/ledgers/:id', h((req) => {
+  const r = resolveLedgerReadDb(req).prepare(`${LEDGER_BAL} WHERE l.id=?`).get(req.params.id) as Row | undefined;
+  if (!r) return r;
+  const c = companyRow(r.company_id ?? authOf(req).companyId);
+  return { ...r, company_code: c?.company_code ?? '' };
+}));
 
 function ledgerDetails(b: Row, old = '{}'): string {
   let base: Record<string, unknown> = {};
@@ -252,18 +378,48 @@ function ledgerArgs(b: Row): SQLInputValue[] {
     num(b.opening),
     b.opening_type === 'Cr' ? 'Cr' : 'Dr',
     num(b.credit_limit),
+    String(b.account_no ?? '').trim(),
   ] as SQLInputValue[];
 }
 app.post('/api/ledgers', h((req) => {
   const name = String(req.body?.name ?? '').trim();
   if (!name) throw new Error('Ledger name is required');
-  const r = db.prepare(`INSERT INTO ledgers (name,group_id,address,city,phone,gstin,state,opening,opening_type,credit_limit,details)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(...ledgerArgs(req.body), ledgerDetails(req.body));
-  return { id: Number(r.lastInsertRowid) };
+  if (req.body?.ledger_code !== undefined || req.body?.unique_ledger_code !== undefined) {
+    throw new Error('Ledger identifiers are auto-generated and cannot be set manually');
+  }
+  if (req.body?.approval_status !== undefined && req.body.approval_status !== 'Pending Approval') {
+    throw new Error('New ledgers must start in Pending Approval status');
+  }
+  const companyId = Number(authOf(req).companyId || activeCompanyId());
+  if (!companyId || !companyRow(companyId)) throw new Error('Valid company must be selected before creating a ledger');
+  const args = ledgerArgs(req.body);
+  const det = ledgerDetails(req.body);
+  const a = authOf(req);
+  const { result: id, codes } = createLedgerAtomic(companyId, db, (c) => {
+    const r = db.prepare(`INSERT INTO ledgers (name,group_id,address,city,phone,gstin,state,opening,opening_type,credit_limit,account_no,details,company_id,ledger_code,unique_ledger_code,approval_status,created_by,created_by_name,created_at,approval_remarks)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Pending Approval',?,?,datetime('now','localtime'),'')`)
+      .run(...args, det, c.company_id, c.ledger_code, c.unique_ledger_code, a.userId, a.name);
+    const lid = Number(r.lastInsertRowid);
+    db.prepare(`INSERT INTO ledger_approval_history (ledger_id,previous_status,new_status,action_by_id,action_by_name,remarks)
+      VALUES (?,'','Pending Approval',?,?,?)`).run(lid, a.userId, a.name, 'Ledger created — awaiting SuperAdmin approval');
+    return lid;
+  });
+  return { id, ...codes, approval_status: 'Pending Approval' };
 }));
 app.put('/api/ledgers/:id', h((req) => {
-  const cur = db.prepare('SELECT * FROM ledgers WHERE id=?').get(req.params.id) as Row | undefined;
+  const targetDb = resolveLedgerWriteDb(req);
+  const cur = targetDb.prepare('SELECT * FROM ledgers WHERE id=?').get(req.params.id) as Row | undefined;
   if (!cur) throw new Error('Ledger not found');
+  if (
+    (req.body?.ledger_code !== undefined && String(req.body.ledger_code) !== String(cur.ledger_code ?? '')) ||
+    (req.body?.unique_ledger_code !== undefined && String(req.body.unique_ledger_code) !== String(cur.unique_ledger_code ?? '')) ||
+    (req.body?.company_id !== undefined && Number(req.body.company_id) !== Number(cur.company_id ?? 0))
+  ) {
+    throw new Error('Generated Ledger identifiers are permanent and cannot be modified');
+  }
+  if (req.body?.approval_status !== undefined && String(req.body.approval_status) !== String(cur.approval_status ?? 'Active')) {
+    throw new Error('Only SuperAdmin can change approval status via the Ledger Approvals panel');
+  }
   const merged: Row = {
     name: req.body.name !== undefined ? req.body.name : cur.name,
     group_id: req.body.group_id !== undefined ? req.body.group_id : cur.group_id,
@@ -275,19 +431,35 @@ app.put('/api/ledgers/:id', h((req) => {
     opening: req.body.opening !== undefined ? req.body.opening : (cur.opening ?? 0),
     opening_type: req.body.opening_type !== undefined ? req.body.opening_type : (cur.opening_type ?? 'Dr'),
     credit_limit: req.body.credit_limit !== undefined ? req.body.credit_limit : (cur.credit_limit ?? 0),
+    account_no: req.body.account_no !== undefined ? req.body.account_no : (cur.account_no ?? ''),
   };
   const details = ledgerDetails(req.body, (cur.details as string) || '{}');
-  db.prepare(`UPDATE ledgers SET name=?,group_id=?,address=?,city=?,phone=?,gstin=?,state=?,opening=?,opening_type=?,credit_limit=?,details=?
-    WHERE id=?`).run(...ledgerArgs(merged), details, req.params.id);
-  return { ok: true };
+  const a = authOf(req);
+  const resubmit = cur.approval_status === 'Changes Requested';
+  targetDb.exec('BEGIN IMMEDIATE');
+  try {
+    targetDb.prepare(`UPDATE ledgers SET name=?,group_id=?,address=?,city=?,phone=?,gstin=?,state=?,opening=?,opening_type=?,credit_limit=?,account_no=?,details=?
+      ${resubmit ? ", approval_status='Pending Approval', approval_remarks='Resubmitted after requested changes'" : ''}
+      WHERE id=?`).run(...ledgerArgs(merged), details, req.params.id);
+    if (resubmit) {
+      targetDb.prepare(`INSERT INTO ledger_approval_history (ledger_id,previous_status,new_status,action_by_id,action_by_name,remarks)
+        VALUES (?,?,?,?,?,?)`).run(req.params.id, 'Changes Requested', 'Pending Approval', a.userId, a.name, 'Resubmitted by user after requested changes');
+    }
+    targetDb.exec('COMMIT');
+  } catch (e) {
+    try { targetDb.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw e;
+  }
+  return { ok: true, approval_status: resubmit ? 'Pending Approval' : cur.approval_status };
 }));
 app.delete('/api/ledgers/:id', h((req) => {
-  const l = db.prepare('SELECT is_system FROM ledgers WHERE id=?').get(req.params.id) as { is_system: number } | undefined;
+  const targetDb = resolveLedgerWriteDb(req);
+  const l = targetDb.prepare('SELECT is_system FROM ledgers WHERE id=?').get(req.params.id) as { is_system: number } | undefined;
   if (l?.is_system) throw new Error('System ledger cannot be deleted');
-  const used = db.prepare('SELECT 1 FROM ledger_entries WHERE ledger_id=? UNION SELECT 1 FROM bills WHERE party_id=? LIMIT 1')
+  const used = targetDb.prepare('SELECT 1 FROM ledger_entries WHERE ledger_id=? UNION SELECT 1 FROM bills WHERE party_id=? LIMIT 1')
     .get(req.params.id, req.params.id);
   if (used) throw new Error('Ledger has transactions, cannot delete');
-  db.prepare('DELETE FROM ledgers WHERE id=?').run(req.params.id);
+  targetDb.prepare('DELETE FROM ledgers WHERE id=?').run(req.params.id);
   return { ok: true };
 }));
 
@@ -727,7 +899,11 @@ function postBill(id: number) {
     let cdId = (db.prepare("SELECT id FROM ledgers WHERE name LIKE 'Cash Discount%'").get() as { id: number } | undefined)?.id;
     if (!cdId) {
       const gid = (db.prepare("SELECT id FROM account_groups WHERE name='Indirect Expenses'").get() as { id: number } | undefined)?.id;
-      if (gid) cdId = Number(db.prepare("INSERT INTO ledgers (name, group_id, is_system) VALUES ('Cash Discount', ?, 1)").run(gid).lastInsertRowid);
+      if (gid) {
+        cdId = createLedgerAtomic(activeCompanyId(), db, (c) =>
+          Number(db.prepare("INSERT INTO ledgers (name, group_id, is_system, company_id, ledger_code, unique_ledger_code) VALUES ('Cash Discount', ?, 1, ?, ?, ?)").run(gid, c.company_id, c.ledger_code, c.unique_ledger_code).lastInsertRowid)
+        ).result;
+      }
     }
     if (cdId) put(cdId, b.cd_amt, partyDr);
   }
@@ -735,7 +911,11 @@ function postBill(id: number) {
     let frId = (db.prepare("SELECT id FROM ledgers WHERE name LIKE 'Freight%'").get() as { id: number } | undefined)?.id;
     if (!frId) {
       const gid = (db.prepare("SELECT id FROM account_groups WHERE name='Direct Expenses' OR name='Indirect Incomes'").get() as { id: number } | undefined)?.id;
-      if (gid) frId = Number(db.prepare("INSERT INTO ledgers (name, group_id, is_system) VALUES ('Freight & Transport', ?, 1)").run(gid).lastInsertRowid);
+      if (gid) {
+        frId = createLedgerAtomic(activeCompanyId(), db, (c) =>
+          Number(db.prepare("INSERT INTO ledgers (name, group_id, is_system, company_id, ledger_code, unique_ledger_code) VALUES ('Freight & Transport', ?, 1, ?, ?, ?)").run(gid, c.company_id, c.ledger_code, c.unique_ledger_code).lastInsertRowid)
+        ).result;
+      }
     }
     if (frId) put(frId, b.freight, !partyDr);
   }
@@ -743,7 +923,11 @@ function postBill(id: number) {
     let ocId = (db.prepare("SELECT id FROM ledgers WHERE name LIKE 'Other Charges%'").get() as { id: number } | undefined)?.id;
     if (!ocId) {
       const gid = (db.prepare("SELECT id FROM account_groups WHERE name='Indirect Incomes' OR name='Direct Incomes'").get() as { id: number } | undefined)?.id;
-      if (gid) ocId = Number(db.prepare("INSERT INTO ledgers (name, group_id, is_system) VALUES ('Other Charges', ?, 1)").run(gid).lastInsertRowid);
+      if (gid) {
+        ocId = createLedgerAtomic(activeCompanyId(), db, (c) =>
+          Number(db.prepare("INSERT INTO ledgers (name, group_id, is_system, company_id, ledger_code, unique_ledger_code) VALUES ('Other Charges', ?, 1, ?, ?, ?)").run(gid, c.company_id, c.ledger_code, c.unique_ledger_code).lastInsertRowid)
+        ).result;
+      }
     }
     if (ocId) put(ocId, b.other_charges, !partyDr);
   }
@@ -755,6 +939,38 @@ function saveBill(body: BillIn, id?: number) {
   if (!body.party_id) throw new Error('Select party');
   if (body.type === 'SALE_RETURN' && !String(body.reason ?? '').trim()) throw new Error('Reason for the sale return is required');
   const c = computeBill(body);
+  // Credit Control & Approval Status enforcement on credit sales
+  const isCreditSale = (body.type === 'SALE' || body.type === 'SALE_CHALLAN') && (body.mode ?? 'CREDIT') !== 'CASH';
+  if (isCreditSale) {
+    const pRow = db.prepare(`${LEDGER_BAL} WHERE l.id=?`).get(body.party_id) as (Row & { name: string; approval_status?: string; approval_remarks?: string; credit_limit: number; balance: number }) | undefined;
+    if (!pRow) throw new Error('Party ledger not found');
+    const st = String(pRow.approval_status || 'Active');
+    if (st !== 'Active') {
+      const reason = pRow.approval_remarks ? ` (${pRow.approval_remarks})` : '';
+      throw new Error(`Credit transaction blocked: Ledger "${pRow.name}" is "${st}"${reason}. Only Active ledgers can make credit transactions.`);
+    }
+    let pDet: Record<string, string> = {};
+    try { pDet = JSON.parse(String((pRow as Row).details || '{}')); } catch { /* ignore */ }
+    if (pDet.stop_billing === 'Yes') {
+      throw new Error(`Credit billing stopped for "${pRow.name}" (Stop Billing = Yes in Other Detail).`);
+    }
+    const crLimit = num(pRow.credit_limit);
+    if (crLimit > 0) {
+      const paidOnBill = r2((body.payments ?? []).reduce((s, p) => s + num(p.amount), 0));
+      let oldExposure = 0;
+      if (id) {
+        const oldB = db.prepare('SELECT net, mode FROM bills WHERE id=?').get(id) as { net: number; mode: string } | undefined;
+        if (oldB && oldB.mode !== 'CASH') {
+          const oldPaid = (db.prepare('SELECT COALESCE(SUM(amount),0) AS s FROM bill_payments WHERE bill_id=?').get(id) as { s: number }).s;
+          oldExposure = r2(oldB.net - oldPaid);
+        }
+      }
+      const projected = r2(num(pRow.balance) - oldExposure + c.net - paidOnBill);
+      if (projected > crLimit + 0.005) {
+        throw new Error(`Credit Limit exceeded for "${pRow.name}": Limit ₹${crLimit.toFixed(2)}, Projected Outstanding ₹${projected.toFixed(2)}.`);
+      }
+    }
+  }
   if (body.type === 'PURCHASE' || body.type === 'PURCHASE_CHALLAN') {
     const seen = new Set<string>();
     const used = db.prepare(`SELECT b.no FROM bill_items bi JOIN bills b ON b.id=bi.bill_id
@@ -873,6 +1089,48 @@ registerAuthRoutes(app, h);
 
 // ---------------------------------------------------------------- salesmen (M.R.) / batches / payment modes
 app.get('/api/salesmen', h(() => db.prepare('SELECT * FROM salesmen ORDER BY name').all()));
+// ---------------------------------------------------------------- STORE MASTER
+const STORE_TYPES = ['STORE', 'GODOWN', 'SHOWROOM', 'COUNTER', 'WAREHOUSE'];
+function storeBody(b: Record<string, unknown>) {
+  const name = String(b.name ?? '').trim().toUpperCase();
+  if (!name) throw new Error('Enter the Store name');
+  const type = String(b.store_type ?? 'STORE').toUpperCase();
+  return {
+    name, short_name: String(b.short_name ?? '').trim().toUpperCase(), store_type: STORE_TYPES.includes(type) ? type : 'STORE',
+    address1: String(b.address1 ?? '').trim(), address2: String(b.address2 ?? '').trim(), station: String(b.station ?? '').trim().toUpperCase(),
+    phone: String(b.phone ?? '').trim(), contact_person: String(b.contact_person ?? '').trim().toUpperCase(),
+    status: b.status === 'Inactive' ? 'Inactive' : 'Active',
+  };
+}
+const storeDup = (name: string, id = 0) => {
+  if (db.prepare('SELECT 1 FROM stores WHERE UPPER(name)=UPPER(?) AND id<>?').get(name, id)) throw new Error(`Store "${name}" already exists`);
+};
+app.get('/api/stores', h(() => db.prepare('SELECT * FROM stores ORDER BY is_system DESC, name').all()));
+app.post('/api/stores', h((req) => {
+  const s = storeBody(req.body ?? {});
+  storeDup(s.name);
+  const r = db.prepare(`INSERT INTO stores (name,short_name,store_type,address1,address2,station,phone,contact_person,status)
+    VALUES (?,?,?,?,?,?,?,?,?)`).run(s.name, s.short_name, s.store_type, s.address1, s.address2, s.station, s.phone, s.contact_person, s.status);
+  return { id: Number(r.lastInsertRowid) };
+}));
+app.put('/api/stores/:id', h((req) => {
+  const id = Number(req.params.id);
+  const cur = db.prepare('SELECT * FROM stores WHERE id=?').get(id) as Row | undefined;
+  if (!cur) throw new Error('Store not found');
+  const s = storeBody(req.body ?? {});
+  if (cur.is_system) { s.name = String(cur.name); s.status = 'Active'; }   // MAIN STORE keeps its name and stays active
+  storeDup(s.name, id);
+  db.prepare(`UPDATE stores SET name=?,short_name=?,store_type=?,address1=?,address2=?,station=?,phone=?,contact_person=?,status=? WHERE id=?`)
+    .run(s.name, s.short_name, s.store_type, s.address1, s.address2, s.station, s.phone, s.contact_person, s.status, id);
+  return { ok: true };
+}));
+app.delete('/api/stores/:id', h((req) => {
+  const cur = db.prepare('SELECT * FROM stores WHERE id=?').get(Number(req.params.id)) as Row | undefined;
+  if (!cur) throw new Error('Store not found');
+  if (cur.is_system) throw new Error('MAIN STORE cannot be deleted');
+  db.prepare('DELETE FROM stores WHERE id=?').run(Number(req.params.id));
+  return { ok: true };
+}));
 app.post('/api/salesmen', h((req) => {
   const r = db.prepare('INSERT INTO salesmen (name,area) VALUES (?,?)').run(String(req.body.name).toUpperCase(), req.body.area ?? '');
   return { id: Number(r.lastInsertRowid) };
@@ -901,6 +1159,15 @@ const BATCH_STOCK = `
   FROM items i
   WHERE NOT EXISTS (SELECT 1 FROM batches b WHERE b.item_id=i.id)`;
 app.get('/api/items/:id/batches', h((req) => db.prepare(`SELECT * FROM (${BATCH_STOCK}) bs WHERE bs.item_id=? ORDER BY bs.expiry, bs.batch`).all(req.params.id)));
+/** Batch sticker barcode → the batch (read only). "BT000123" = batch id 123 (printed by Batch Detail →
+ *  Print Sticker); otherwise an exact batch number, only when it belongs to a single batch. */
+app.get('/api/batches/scan/:code', h((req) => {
+  const code = String(req.params.code ?? '').trim().toUpperCase();
+  const m = /^BT0*(\d+)$/.exec(code);
+  if (m) return db.prepare(`SELECT * FROM (${BATCH_STOCK}) bs WHERE bs.id=? AND bs.id<>0`).get(Number(m[1])) ?? null;
+  const hits = db.prepare(`SELECT * FROM (${BATCH_STOCK}) bs WHERE bs.id<>0 AND UPPER(TRIM(bs.batch))=?`).all(code);
+  return hits.length === 1 ? hits[0] : null;
+}));
 app.post('/api/items/:id/batches', h((req) => {
   const b = req.body;
   const r = db.prepare(`INSERT INTO batches (item_id,batch,expiry,mrp,rate,f_rate,purchase_rate,opening_qty,supplier,invoice_no,invoice_date)
@@ -954,16 +1221,30 @@ const billKind = (k: unknown) => (k === 'PURCHASE' ? 'PURCHASE' : 'SALE');
 app.get('/api/ledgers/:id/pending-bills', h((req) => pendingBills(Number(req.params.id), Number(req.query.exclude) || 0, billKind(req.query.kind))));
 // CUSTOMER STATUS (kind SALE: last sale / receipts) or SUPPLIER STATUS (kind PURCHASE: last purchase / payments).
 app.get('/api/ledgers/:id/status', h((req) => {
+  const rdb = resolveLedgerReadDb(req);
   const id = Number(req.params.id);
-  const l = db.prepare(`${LEDGER_BAL} WHERE l.id=?`).get(id) as Row & { balance: number; group_name: string };
+  const l = rdb.prepare(`${LEDGER_BAL} WHERE l.id=?`).get(id) as Row & { balance: number; group_name: string };
   if (!l) throw new Error('Ledger not found');
   const isSupplier = req.query.kind ? req.query.kind === 'PURCHASE' : (l.group_name === 'Sundry Creditors');
   const kind = isSupplier ? 'PURCHASE' : 'SALE';
-  const bills = pendingBills(id, 0, kind);
+  const pendingOn = (d: typeof rdb) => {
+    const sign = kind === 'SALE' ? 1 : -1;
+    const types = kind === 'SALE' ? "('SALE')" : "('PURCHASE')";
+    const retType = kind === 'SALE' ? 'SALE_RETURN' : 'PURCHASE_RETURN';
+    return d.prepare(`SELECT b.id, b.no, b.date, b.net,
+        b.net - COALESCE((SELECT SUM(amount) FROM bill_payments WHERE bill_id=b.id),0)
+              - COALESCE((SELECT SUM(amount) FROM voucher_adjustments WHERE bill_id=b.id),0)
+              - COALESCE((SELECT SUM(r.net) FROM bills r WHERE r.type=? AND r.against_bill_id=b.id),0) AS balance,
+        CAST(julianday('now','localtime') - julianday(b.date) AS INTEGER) AS days
+      FROM bills b WHERE b.party_id=? AND b.type IN ${types} AND b.mode<>'CASH'
+      HAVING balance > 0.004 ORDER BY b.date, b.id`).all(retType, id)
+      .map((b: any) => ({ ...b, balance: r2(b.balance * sign) })) as { id: number; no: string; date: string; net: number; balance: number; days: number }[];
+  };
+  const bills = rdb === db ? pendingBills(id, 0, kind) : pendingOn(rdb);
   const pur = isSupplier;
-  const lastSale = db.prepare(`SELECT net, date FROM bills WHERE party_id=? AND type IN (${pur ? `'PURCHASE'` : `'SALE','COUNTER_SALE'`}) ORDER BY date DESC, id DESC LIMIT 1`).get(id) as { net: number; date: string } | undefined;
+  const lastSale = rdb.prepare(`SELECT net, date FROM bills WHERE party_id=? AND type IN (${pur ? `'PURCHASE'` : `'SALE','COUNTER_SALE'`}) ORDER BY date DESC, id DESC LIMIT 1`).get(id) as { net: number; date: string } | undefined;
   const [own, other] = pur ? ['debit', 'credit'] : ['credit', 'debit'];
-  const receipts = db.prepare(`SELECT v.date, vl.${own} AS amount,
+  const receipts = rdb.prepare(`SELECT v.date, vl.${own} AS amount,
       (SELECT l2.name FROM voucher_lines v2 JOIN ledgers l2 ON l2.id=v2.ledger_id WHERE v2.voucher_id=v.id AND v2.${other}>0 LIMIT 1) AS mode
     FROM vouchers v JOIN voucher_lines vl ON vl.voucher_id=v.id
     WHERE v.type=? AND vl.ledger_id=? AND vl.${own}>0 ORDER BY v.date DESC, v.id DESC LIMIT 6`).all(pur ? 'PAYMENT' : 'RECEIPT', id) as { date: string; amount: number; mode: string }[];
@@ -975,7 +1256,7 @@ app.get('/api/ledgers/:id/status', h((req) => {
   const crBills = Number(det.credit_limit_bills || 0);
   const crDays = Number(det.due_days || det.credit_days || 0);
 
-  const stats = db.prepare(`SELECT COALESCE(SUM(net), 0) AS total_val, COUNT(*) AS cnt
+  const stats = rdb.prepare(`SELECT COALESCE(SUM(net), 0) AS total_val, COUNT(*) AS cnt
     FROM bills WHERE party_id=? AND type IN (${pur ? `'PURCHASE'` : `'SALE','COUNTER_SALE'`})`).get(id) as { total_val: number; cnt: number };
   const totalVal = Number(stats.total_val || 0);
   const avgPM = Math.round(totalVal / 12);
@@ -991,6 +1272,7 @@ app.get('/api/ledgers/:id/status', h((req) => {
     type_desc: det.ledger_category ? `${det.ledger_category} - Indicate` : 'Manual-Only Indicate',
     is_supplier: isSupplier,
     credit_limit: crLimit,
+    stop_billing: det.stop_billing === 'Yes',
     credit_limit_bills: crBills,
     credit_days: crDays,
     turnover_ratio: turnoverRatio,
@@ -1373,13 +1655,100 @@ app.get('/api/reports/sale-book', h((req) => {
   return bookBills(from, to, "AND b.type IN ('SALE','COUNTER_SALE')", 0).filter((b: any) =>
     b.mode === 'CASH' || b.vtype === 'COUNTER_SALE' || b.grp === 'Cash-in-hand' || b.received >= b.net - 0.005);
 }));
+// ---------------------------------------------------------------- SuperAdmin Ledger Approvals
+const APPROVAL_ORDER: Record<string, number> = {
+  'Pending Approval': 0,
+  'Changes Requested': 1,
+  Inactive: 2,
+  Blocked: 3,
+  Rejected: 4,
+  Active: 5,
+};
+
+app.get('/api/admin/ledger-approvals', h((req) => {
+  const statusFilter = String(req.query.status || 'ALL');
+  const companies = sysDb.prepare('SELECT * FROM companies ORDER BY id').all() as unknown as import('./db.ts').CompanyRow[];
+  const out: any[] = [];
+  for (const co of companies) {
+    const d = companyDb(co);
+    const rows = d.prepare(`
+      SELECT l.id, l.name, l.phone, l.opening, l.opening_type, l.credit_limit, l.account_no,
+             l.ledger_code, l.unique_ledger_code, l.approval_status, l.created_by_name, l.created_at, l.approval_remarks,
+             g.name AS group_name,
+             (CASE WHEN l.opening_type='Dr' THEN l.opening ELSE -l.opening END)
+               + COALESCE((SELECT SUM(debit-credit) FROM ledger_entries e WHERE e.ledger_id=l.id),0) AS balance
+      FROM ledgers l JOIN account_groups g ON g.id=l.group_id
+      WHERE l.is_system = 0
+      ORDER BY l.id DESC
+    `).all() as any[];
+    for (const r of rows) {
+      const st = r.approval_status || 'Active';
+      if (statusFilter !== 'ALL' && st !== statusFilter) continue;
+      out.push({
+        ...r,
+        approval_status: st,
+        company_id: co.id,
+        company_name: companyLabel(co),
+        company_code: co.company_code ?? '',
+        outstanding: r2(num(r.balance)),
+      });
+    }
+  }
+  out.sort((a, b) => (APPROVAL_ORDER[a.approval_status] ?? 9) - (APPROVAL_ORDER[b.approval_status] ?? 9) || b.id - a.id);
+  return out;
+}));
+
+app.get('/api/admin/ledger-approvals/:companyId/:id/history', h((req) => {
+  const co = companyRow(req.params.companyId);
+  if (!co) throw new Error('Company not found');
+  const d = companyDb(co);
+  return d.prepare('SELECT * FROM ledger_approval_history WHERE ledger_id=? ORDER BY id DESC').all(req.params.id);
+}));
+
+app.post('/api/admin/ledger-approvals/:companyId/:id', h((req) => {
+  const co = companyRow(req.params.companyId);
+  if (!co) throw new Error('Company not found');
+  const action = String(req.body?.action || '');
+  const remarks = String(req.body?.remarks ?? '').trim();
+  const ACTION_STATUS: Record<string, string> = {
+    approve: 'Active',
+    reject: 'Rejected',
+    inactive: 'Inactive',
+    block: 'Blocked',
+    unblock: 'Active',
+    request_changes: 'Changes Requested',
+  };
+  const newStatus = ACTION_STATUS[action];
+  if (!newStatus) throw new Error('Invalid approval action');
+  if ((action === 'reject' || action === 'request_changes') && !remarks) {
+    throw new Error(action === 'reject' ? 'Rejection reason is required' : 'Change request remarks are required');
+  }
+  const d = companyDb(co);
+  const a = authOf(req);
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const cur = d.prepare('SELECT id, approval_status FROM ledgers WHERE id=?').get(req.params.id) as { id: number; approval_status: string } | undefined;
+    if (!cur) throw new Error('Ledger not found');
+    const prev = cur.approval_status || 'Active';
+    d.prepare('UPDATE ledgers SET approval_status=?, approval_remarks=? WHERE id=?').run(newStatus, remarks, cur.id);
+    d.prepare(`INSERT INTO ledger_approval_history (ledger_id,previous_status,new_status,action_by_id,action_by_name,remarks)
+      VALUES (?,?,?,?,?,?)`).run(cur.id, prev, newStatus, a.userId, a.name, remarks || `Marked ${newStatus} by SuperAdmin`);
+    d.exec('COMMIT');
+    return { ok: true, previous_status: prev, approval_status: newStatus };
+  } catch (e) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw e;
+  }
+}));
+
 app.get('/api/reports/ledger/:id', h((req) => {
+  const rdb = resolveLedgerReadDb(req);
   const { from = '0000-01-01', to = '9999-12-31' } = req.query as Record<string, string>;
-  const l = db.prepare(`${LEDGER_BAL} WHERE l.id=?`).get(req.params.id) as Row & { opening: number; opening_type: string };
+  const l = rdb.prepare(`${LEDGER_BAL} WHERE l.id=?`).get(req.params.id) as Row & { opening: number; opening_type: string };
   if (!l) throw new Error('Ledger not found');
   const base = l.opening_type === 'Dr' ? l.opening : -l.opening;
-  const prior = db.prepare('SELECT COALESCE(SUM(debit-credit),0) AS s FROM ledger_entries WHERE ledger_id=? AND date<?').get(req.params.id, from) as { s: number };
-  const rows = db.prepare(`SELECT e.*, (SELECT GROUP_CONCAT(l2.name, ', ') FROM ledger_entries e2 JOIN ledgers l2 ON l2.id=e2.ledger_id
+  const prior = rdb.prepare('SELECT COALESCE(SUM(debit-credit),0) AS s FROM ledger_entries WHERE ledger_id=? AND date<?').get(req.params.id, from) as { s: number };
+  const rows = rdb.prepare(`SELECT e.*, (SELECT GROUP_CONCAT(l2.name, ', ') FROM ledger_entries e2 JOIN ledgers l2 ON l2.id=e2.ledger_id
       WHERE e2.source=e.source AND e2.source_id=e.source_id AND e2.ledger_id<>e.ledger_id) AS against
     FROM ledger_entries e WHERE ledger_id=? AND date BETWEEN ? AND ? ORDER BY date, id`).all(req.params.id, from, to);
   return { ledger: l, opening: r2(base + prior.s), rows };
@@ -1387,19 +1756,62 @@ app.get('/api/reports/ledger/:id', h((req) => {
 
 // LEDGER ACCOUNTS (All Ledgers, Alt+L): every ledger with its opening, debit, credit and
 // balance up to a date, plus whether it has unpaid credit sale bills (shown in red).
+// Also merges view-only ledgers from other companies permitted by SuperAdmin.
+const LEDGER_ACCOUNTS_SQL = `SELECT l.id, l.name, l.city, l.address, l.phone, l.gstin, l.state, l.details, l.credit_limit,
+    l.company_id, l.ledger_code, l.unique_ledger_code, l.account_no, l.approval_status, l.approval_remarks, g.name AS group_name,
+    (CASE WHEN l.opening_type='Dr' THEN l.opening ELSE -l.opening END) AS opening,
+    COALESCE((SELECT SUM(debit) FROM ledger_entries e WHERE e.ledger_id=l.id AND e.date<=?),0) AS debit,
+    COALESCE((SELECT SUM(credit) FROM ledger_entries e WHERE e.ledger_id=l.id AND e.date<=?),0) AS credit,
+    EXISTS (SELECT 1 FROM bills b WHERE b.party_id=l.id AND b.type='SALE' AND b.mode<>'CASH' AND b.date<=?
+      AND b.net - COALESCE((SELECT SUM(amount) FROM bill_payments WHERE bill_id=b.id),0)
+                - COALESCE((SELECT SUM(amount) FROM voucher_adjustments WHERE bill_id=b.id),0)
+                - COALESCE((SELECT SUM(r.net) FROM bills r WHERE r.type='SALE_RETURN' AND r.against_bill_id=b.id),0) > 0.004) AS has_due
+  FROM ledgers l JOIN account_groups g ON g.id=l.group_id
+  ORDER BY CASE WHEN g.name IN ('Cash-in-hand','Bank Accounts') THEN 0 ELSE 1 END, l.name`;
+
 app.get('/api/reports/ledger-accounts', h((req) => {
   const upto = String(req.query.upto || '9999-12-31');
-  return db.prepare(`SELECT l.id, l.name, l.city, l.address, l.phone, l.gstin, l.state, l.details, l.credit_limit, g.name AS group_name,
-      (CASE WHEN l.opening_type='Dr' THEN l.opening ELSE -l.opening END) AS opening,
-      COALESCE((SELECT SUM(debit) FROM ledger_entries e WHERE e.ledger_id=l.id AND e.date<=?),0) AS debit,
-      COALESCE((SELECT SUM(credit) FROM ledger_entries e WHERE e.ledger_id=l.id AND e.date<=?),0) AS credit,
-      EXISTS (SELECT 1 FROM bills b WHERE b.party_id=l.id AND b.type='SALE' AND b.mode<>'CASH' AND b.date<=?
-        AND b.net - COALESCE((SELECT SUM(amount) FROM bill_payments WHERE bill_id=b.id),0)
-                  - COALESCE((SELECT SUM(amount) FROM voucher_adjustments WHERE bill_id=b.id),0)
-                  - COALESCE((SELECT SUM(r.net) FROM bills r WHERE r.type='SALE_RETURN' AND r.against_bill_id=b.id),0) > 0.004) AS has_due
-    FROM ledgers l JOIN account_groups g ON g.id=l.group_id
-    ORDER BY CASE WHEN g.name IN ('Cash-in-hand','Bank Accounts') THEN 0 ELSE 1 END, l.name`).all(upto, upto, upto)
-    .map((r: any) => ({ ...r, credit_limit: Number(r.credit_limit || 0), balance: r2(r.opening + r.debit - r.credit), has_due: !!r.has_due }));
+  const curId = Number(authOf(req).companyId || 0);
+  const curCo = curId ? companyRow(curId) : undefined;
+  const curLabel = curCo ? companyLabel(curCo) : '';
+  const curShort = curCo ? String(curCo.company_code || curCo.name) : '';
+  const curCode = curCo ? String(curCo.company_code || '') : '';
+
+  const mapRows = (targetDb: typeof db, company_id: number, company_name: string, company_short: string, company_code: string, is_readonly: boolean) =>
+    (targetDb.prepare(LEDGER_ACCOUNTS_SQL).all(upto, upto, upto) as any[]).map((r) => ({
+      ...r,
+      credit_limit: Number(r.credit_limit || 0),
+      balance: r2(r.opening + r.debit - r.credit),
+      has_due: !!r.has_due,
+      company_id,
+      company_name,
+      company_short,
+      company_code,
+      ledger_code: r.ledger_code ?? '',
+      unique_ledger_code: r.unique_ledger_code ?? '',
+      is_readonly,
+    }));
+
+  const ownRows = mapRows(db, curId, curLabel, curShort, curCode, false);
+  const includeShared = req.query.include_shared === '1';
+  if (!includeShared || !curId) return ownRows;
+
+  const sharedRows: any[] = [];
+  for (const srcId of sharedLedgerCompanyIdsForUser(authOf(req).userId, curId)) {
+    const srcCo = companyRow(srcId);
+    if (!srcCo) continue;
+    const srcDb = companyDb(srcCo);
+    sharedRows.push(...mapRows(srcDb, Number(srcCo.id), companyLabel(srcCo), String(srcCo.company_code || srcCo.name), String(srcCo.company_code || ''), true));
+  }
+
+  return [...ownRows, ...sharedRows].sort((a, b) => {
+    const ac = (a.group_name === 'Cash-in-hand' || a.group_name === 'Bank Accounts') ? 0 : 1;
+    const bc = (b.group_name === 'Cash-in-hand' || b.group_name === 'Bank Accounts') ? 0 : 1;
+    if (ac !== bc) return ac - bc;
+    const n = String(a.name).localeCompare(String(b.name), undefined, { sensitivity: 'base' });
+    if (n !== 0) return n;
+    return Number(a.is_readonly) - Number(b.is_readonly);
+  });
 }));
 
 app.get('/api/reports/trial-balance', h(() => db.prepare(`SELECT * FROM (${LEDGER_BAL}) WHERE ABS(balance) > 0.004 ORDER BY group_name, name`).all()));

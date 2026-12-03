@@ -156,6 +156,7 @@ function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { d
   const id = p.split('/')[2];
 
   if (/^\/roles/.test(p)) return { need: [[SUPER]] };
+  if (/^\/admin(\/|$)/.test(p)) return { need: [[SUPER]] };
   if (/^\/users\/\d+\/password$/.test(p) && m === 'PUT') return { need: Number(id) === a.userId ? null : [[SUPER]] };
   if (/^\/users/.test(p)) return { need: [[SUPER]] };
   // Creating / editing companies, backups and new years: SuperAdmin.
@@ -164,6 +165,10 @@ function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { d
   if (p === '/company' && m === 'PUT') return { need: [['masters.company']] };
   if (p === '/groups' && m === 'POST') return { need: [['masters.group']] };
   if (p === '/salesmen' && m === 'POST') return { need: [['masters.salesman']] };
+  if (/^\/stores/.test(p)) {
+    if (m === 'POST' || m === 'PUT') return { need: [['masters.item']] };
+    if (m === 'DELETE') return { need: [['masters.item'], ['feature.delete']] };
+  }
 
   if (/^\/ledgers/.test(p)) {
     if (m === 'POST' || m === 'PUT') return { need: [['masters.ledger']] };
@@ -220,7 +225,7 @@ function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { d
 
 const PUBLIC = new Set(['POST /login', 'GET /login/users', 'GET /licence']);
 /** Calls that work before a company is open. Everything else reads the company's file. */
-const NO_COMPANY = /^\/(me|logout|perms|roles|users|companies|session)(\/|$)/;
+const NO_COMPANY = /^\/(me|logout|perms|roles|users|companies|session|admin)(\/|$)/;
 
 const sessionOf = (req: Request) => sessions.get((req.headers.authorization ?? '').replace(/^Bearer /, ''));
 
@@ -428,7 +433,19 @@ export function registerAuthRoutes(app: Express, h: (fn: H) => (req: Request, re
   const superCount = () => (sysDb.prepare('SELECT COUNT(*) AS c FROM users u JOIN roles r ON r.id=u.role_id WHERE r.is_super=1').get() as { c: number }).c;
   const isSuperUser = (id: string | number) => !!(sysDb.prepare('SELECT r.is_super FROM users u JOIN roles r ON r.id=u.role_id WHERE u.id=?').get(id) as { is_super: number } | undefined)?.is_super;
 
-  app.get('/api/users', h(() => (sysDb.prepare(`SELECT u.id, u.name, u.role_id, u.access_type, u.app_perms, u.company_ids, r.name AS role, r.is_super
+  const saveUserLedgerShares = (userId: number | string, modeRaw: unknown, idsRaw: unknown) => {
+    const mode = modeRaw === 'CUSTOM' ? 'CUSTOM' : 'DEFAULT';
+    sysDb.prepare('UPDATE users SET shared_ledger_mode=? WHERE id=?').run(mode, userId);
+    if (Array.isArray(idsRaw)) {
+      const validIds = new Set((sysDb.prepare('SELECT id FROM companies').all() as { id: number }[]).map((x) => x.id));
+      const ids = [...new Set(idsRaw.map(Number).filter((n) => Number.isInteger(n) && n > 0 && validIds.has(n)))];
+      sysDb.prepare('DELETE FROM user_ledger_shares WHERE user_id=?').run(userId);
+      const ins = sysDb.prepare('INSERT INTO user_ledger_shares (user_id, source_company_id) VALUES (?, ?)');
+      for (const sid of ids) ins.run(userId, sid);
+    }
+  };
+
+  app.get('/api/users', h(() => (sysDb.prepare(`SELECT u.id, u.name, u.role_id, u.access_type, u.app_perms, u.company_ids, u.shared_ledger_mode, r.name AS role, r.is_super
     FROM users u LEFT JOIN roles r ON r.id=u.role_id ORDER BY r.is_super DESC, u.name`).all() as any[]).map((u) => {
       let parsedAppPerms: Record<string, boolean> = {
         sale: true,
@@ -445,15 +462,19 @@ export function registerAuthRoutes(app: Express, h: (fn: H) => (req: Request, re
           parsedAppPerms = { ...parsedAppPerms, ...JSON.parse(u.app_perms) };
         }
       } catch {}
+      const sharedIds = (sysDb.prepare('SELECT source_company_id FROM user_ledger_shares WHERE user_id=? ORDER BY source_company_id').all(u.id) as { source_company_id: number }[])
+        .map((x) => x.source_company_id);
       return {
         ...u,
         access_type: u.access_type || 'BOTH',
         app_perms: parsedAppPerms,
         company_ids: parseCompanyIds(u.company_ids),
+        shared_ledger_mode: u.shared_ledger_mode === 'CUSTOM' ? 'CUSTOM' : 'DEFAULT',
+        shared_ledger_company_ids: sharedIds,
       };
     })));
   app.post('/api/users', h((req) => {
-    const { name, password, role_id, access_type, app_perms } = req.body ?? {};
+    const { name, password, role_id, access_type, app_perms, shared_ledger_mode, shared_ledger_company_ids } = req.body ?? {};
     if (!name || !password) throw new Error('User name and password are required');
     if (!sysDb.prepare('SELECT 1 FROM roles WHERE id=?').get(role_id)) throw new Error('Select a role');
     const validAccess = ['BOTH', 'APP', 'WEB'].includes(access_type) ? access_type : 'BOTH';
@@ -461,10 +482,13 @@ export function registerAuthRoutes(app: Express, h: (fn: H) => (req: Request, re
     const { salt, hash } = hashPassword(String(password));
     const r = sysDb.prepare('INSERT INTO users (name,salt,hash,role_id,access_type,app_perms,company_ids) VALUES (?,?,?,?,?,?,?)')
       .run(String(name).trim().toUpperCase(), salt, hash, role_id, validAccess, permsJson, companyIdsOf(req.body?.company_ids) ?? '');
+    if (shared_ledger_mode !== undefined || shared_ledger_company_ids !== undefined) {
+      saveUserLedgerShares(Number(r.lastInsertRowid), shared_ledger_mode, shared_ledger_company_ids);
+    }
     return { id: Number(r.lastInsertRowid) };
   }));
   app.put('/api/users/:id', h((req) => {
-    const { role_id, access_type, app_perms } = req.body ?? {};
+    const { role_id, access_type, app_perms, shared_ledger_mode, shared_ledger_company_ids } = req.body ?? {};
     const role = sysDb.prepare('SELECT is_super FROM roles WHERE id=?').get(role_id) as { is_super: number } | undefined;
     if (!role) throw new Error('Select a role');
     if (isSuperUser(req.params.id) && !role.is_super && superCount() <= 1) throw new Error('This is the last SuperAdmin — create another SuperAdmin first');
@@ -480,6 +504,19 @@ export function registerAuthRoutes(app: Express, h: (fn: H) => (req: Request, re
     }
     const cos = companyIdsOf(req.body?.company_ids);
     if (cos !== undefined) sysDb.prepare('UPDATE users SET company_ids=? WHERE id=?').run(cos, req.params.id);
+    if (shared_ledger_mode !== undefined || shared_ledger_company_ids !== undefined) {
+      saveUserLedgerShares(req.params.id, shared_ledger_mode, shared_ledger_company_ids);
+    }
+    return { ok: true };
+  }));
+  app.put('/api/users/:id/access', h((req) => {
+    const u = sysDb.prepare('SELECT id FROM users WHERE id=?').get(req.params.id);
+    if (!u) throw new Error('User not found');
+    const cos = companyIdsOf(req.body?.company_ids);
+    if (cos !== undefined) sysDb.prepare('UPDATE users SET company_ids=? WHERE id=?').run(cos, req.params.id);
+    if (req.body?.shared_ledger_mode !== undefined || req.body?.shared_ledger_company_ids !== undefined) {
+      saveUserLedgerShares(req.params.id, req.body?.shared_ledger_mode, req.body?.shared_ledger_company_ids);
+    }
     return { ok: true };
   }));
   app.put('/api/users/:id/password', h((req) => {

@@ -16,6 +16,20 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
 }
 
 export const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+/** Updates the read-only Ledger Account Number indicator in the application footer. */
+export function setFooterAccountNo(accountNo?: string | null, ledgerName?: string | null): void {
+  const el = document.getElementById('ledger-ac-foot');
+  if (!el) return;
+  const ac = String(accountNo ?? '').trim();
+  if (!ledgerName && !ac) {
+    el.textContent = 'Ledger A/c No: —';
+    el.title = 'Selected Ledger Account Number (Read-Only)';
+    return;
+  }
+  el.textContent = `Ledger A/c No: ${ac || '—'}`;
+  el.title = ledgerName ? `${ledgerName} · Account No: ${ac || 'Not Set'} (Read-Only)` : 'Selected Ledger Account Number (Read-Only)';
+}
 export const money = (n: unknown) => Number(n ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const drcr = (n: number) => `${money(Math.abs(n))} ${n >= 0 ? 'Dr' : 'Cr'}`;
 export const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);

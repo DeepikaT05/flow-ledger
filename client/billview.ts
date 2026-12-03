@@ -8,6 +8,7 @@ import { FOOT_LABEL } from './sale.ts';
 import { statusHtml, type Status } from './receipt.ts';
 import { canAction, can, session } from './session.ts';
 import { type Ledger } from './masters.ts';
+import { downloadCsv, addExportToMargBar } from './export.ts';
 
 export interface BillRef { id: number; type: string }
 
@@ -126,8 +127,37 @@ export async function billAlteration(list: BillRef[], index: number, onChange?: 
         </div>
       </div>
       <div class="rv-status">${statusPanel}</div>`;
-    screen.prepend(margBar(title));
+    const bar = margBar(title);
+    addExportToMargBar(bar, { onCsv: exportBillCsv, onPdf: () => run('view') });
+    screen.prepend(bar);
     screen.querySelectorAll<HTMLButtonElement>('.bv-btns button').forEach((el) => el.addEventListener('click', () => { btn = Number(el.dataset.k); run(BUTTONS[btn][2]); }));
+  }
+
+  function exportBillCsv() {
+    if (!b) return;
+    const lines: any[] = b.lines || [];
+    const partyName = (b.walkin_name || b.party || '').toUpperCase();
+    const headers = ['Bill No', 'Date', 'Party', 'Mode', 'Product', 'Pack', 'Batch', 'Expiry', 'Qty', 'Free', 'Rate', 'Disc%', 'Taxable', 'GST%', 'GST Amt', 'Amount'];
+    const csvRows: (string | number)[][] = lines.map((l) => [
+      b.no,
+      dmy(b.date),
+      partyName,
+      b.mode || '',
+      String(l.item_name || '').toUpperCase(),
+      (l.pack ?? '').toUpperCase(),
+      l.batch ?? '',
+      expShort(l.expiry ?? ''),
+      l.qty ?? 0,
+      l.free ?? 0,
+      f2(l.rate),
+      f2(l.disc_pct),
+      f2(l.taxable),
+      f2(l.gst_rate),
+      f2(l.tax),
+      f2(l.amount),
+    ]);
+    csvRows.push(['', '', '', 'TOTAL', '', '', '', '', '', '', '', '', f2(b.taxable), '', f2(b.tax), f2(b.net)]);
+    downloadCsv(`Bill_${String(b.no || b.id).replace(/[^a-zA-Z0-9_-]/g, '_')}.csv`, headers, csvRows);
   }
 
   const denied = (what: string) => toast(`Access denied — role ${session()?.role ?? ''} cannot ${what}. Ask SuperAdmin.`, true);
@@ -181,6 +211,7 @@ export async function billAlteration(list: BillRef[], index: number, onChange?: 
   }
 
   w.onKey = (_e, k) => {
+    if (k === 'Alt+X') { exportBillCsv(); return true; }
     if (k === 'ArrowRight' || k === 'Tab') { btn = (btn + 1) % BUTTONS.length; draw(); return true; }
     if (k === 'ArrowLeft' || k === 'Shift+Tab') { btn = (btn - 1 + BUTTONS.length) % BUTTONS.length; draw(); return true; }
     if (k === 'ArrowDown') { if (row < b.lines.length - 1) { row++; draw(); } return true; }

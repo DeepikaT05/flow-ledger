@@ -2,16 +2,19 @@
 // with DEBIT / CREDIT balances "Upto" a date, the Address and Current Status panels, the
 // CUSTOMER STATUS panel, and Enter → LEDGER DISPLAY (FROM / TO, then Ledger · Monthly ·
 // Daily · Summary · Cancel). As in MARG, Enter on a transaction opens it.
-import { api, esc, toast, h, today, money, openWin, fyStart } from './ui.ts';
+import { api, esc, toast, h, today, money, openWin, fyStart, setFooterAccountNo } from './ui.ts';
 import { margBar, margPop } from './margui.ts';
 import { statusHtml, type Status } from './receipt.ts';
-import { canAction } from './session.ts';
+import { creditStatus, creditDot, creditBadge } from './creditlimit.ts';
+import { canAction, isSuper } from './session.ts';
 import { ledgerForm, type Ledger } from './masters.ts';
 import { downloadCsv, addExportToMargBar } from './export.ts';
 
 interface Acc {
   id: number; name: string; city: string; address: string; phone: string; gstin: string; state: string; group_name: string;
   opening: number; debit: number; credit: number; balance: number; has_due: boolean; details?: string; credit_limit?: number;
+  company_id?: number; company_name?: string; company_short?: string; company_code?: string; ledger_code?: string; unique_ledger_code?: string; is_readonly?: boolean;
+  account_no?: string; approval_status?: string; approval_remarks?: string;
 }
 interface Entry { source: 'BILL' | 'VOUCHER'; source_id: number; date: string; vtype: string; vno: string; debit: number; credit: number; narration: string; against: string }
 
@@ -21,6 +24,32 @@ const dmy = (iso: string) => (iso ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${is
 const isoOf = (d: string) => { const m = d.match(/^(\d{2})-(\d{2})-(\d{4})$/); return m ? `${m[3]}-${m[2]}-${m[1]}` : ''; };
 const drcr = (n: number) => (Math.abs(n) < 0.005 ? '' : `${f2(Math.abs(n))} ${n >= 0 ? 'Dr' : 'Cr'}`);
 const CASH_BANK = ['Cash-in-hand', 'Bank Accounts'];
+const ledgerRowStatusTag = (st?: string) => {
+  const s = st || 'Active';
+  if (s === 'Active') return '';
+  if (s === 'Inactive') return '<span class="st-tag st-inactive">🔴 INACTIVE</span>';
+  if (s === 'Blocked') return '<span class="st-tag st-blocked">🚫 BLOCKED</span>';
+  if (s === 'Pending Approval') return '<span class="st-tag st-pending">🟡 PENDING</span>';
+  if (s === 'Rejected') return '<span class="st-tag st-rejected">⚫ REJECTED</span>';
+  return '<span class="st-tag st-changes">🟠 CHANGES</span>';
+};
+const ledgerStatusPill = (st?: string, withDot = false) => {
+  const s = st || 'Active';
+  const dot = !withDot ? ''
+    : s === 'Active' ? '🟢 '
+    : s === 'Inactive' ? '🔴 '
+    : s === 'Blocked' ? '🚫 '
+    : s === 'Pending Approval' ? '🟡 '
+    : s === 'Rejected' ? '⚫ '
+    : '🟠 ';
+  const style = s === 'Active' ? 'background:#dcfce7;color:#166534;border:1px solid #86efac;'
+    : s === 'Inactive' ? 'background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;'
+    : s === 'Blocked' ? 'background:#fecaca;color:#7f1d1d;border:1px solid #f87171;'
+    : s === 'Pending Approval' ? 'background:#fef9c3;color:#854d0e;border:1px solid #fde047;'
+    : s === 'Rejected' ? 'background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;'
+    : 'background:#ffedd5;color:#9a3412;border:1px solid #fdba74;';
+  return `<span style="padding:2px 8px;border-radius:4px;font-size:12px;font-weight:700;${style}">${dot}${esc(s)}</span>`;
+};
 const VT: Record<string, string> = {
   SALE: 'Sale', COUNTER_SALE: 'Cntr', SALE_CHALLAN: 'S.Ch', PURCHASE: 'Purc', PURCHASE_CHALLAN: 'P.Ch', SALE_RETURN: 'S.Rt',
   PURCHASE_RETURN: 'P.Rt', RECEIPT: 'Rcpt', PAYMENT: 'Pymt', CONTRA: 'Ctra', JOURNAL: 'Jrnl', DEBIT_NOTE: 'D.N.', CREDIT_NOTE: 'C.N.',
@@ -155,7 +184,7 @@ export async function allLedgers() {
   const screen = h('div', { class: 'la-screen' });
   screen.innerHTML = `
     <div class="la-main">
-      <div class="la-top"><span>${esc(company.name)}</span><span class="upto"></span></div>
+      <div class="la-top"><div class="la-top-row"><div class="la-top-left"><span>${esc(company.name)}</span><span class="la-cross-os" style="display:none"></span><span class="la-top-status"></span></div></div><div class="upto"></div></div>
       <div class="la-filter-bar" style="display:none"></div>
       <div class="la-cols"><span></span><span>DEBIT</span><span>CREDIT</span></div>
       <div class="la-rows"></div>
@@ -188,7 +217,7 @@ export async function allLedgers() {
   };
 
   const load = async () => {
-    all = await api<Acc[]>(`/reports/ledger-accounts?upto=${upto}`);
+    all = await api<Acc[]>(`/reports/ledger-accounts?upto=${upto}&include_shared=1`);
     filter();
   };
 
@@ -233,6 +262,11 @@ export async function allLedgers() {
       if (q) {
         const matches = a.name.toLowerCase().includes(q)
           || (a.city && a.city.toLowerCase().includes(q))
+          || (a.company_name && a.company_name.toLowerCase().includes(q))
+          || (a.company_short && a.company_short.toLowerCase().includes(q))
+          || (a.company_code && a.company_code.toLowerCase().includes(q))
+          || (a.ledger_code && a.ledger_code.toLowerCase().includes(q))
+          || (a.unique_ledger_code && a.unique_ledger_code.toLowerCase().includes(q))
           || meta.village.toLowerCase().includes(q)
           || meta.route.toLowerCase().includes(q)
           || meta.mr.toLowerCase().includes(q)
@@ -270,11 +304,32 @@ export async function allLedgers() {
   let statusSeq = 0;
   function draw() {
     (screen.querySelector('.upto') as HTMLElement).textContent = `Upto : ${dmy(upto)}`;
-    rowsBox.innerHTML = view.map((a, i) => `<div class="r${i === sel ? ' sel' : ''}${a.has_due ? ' due' : ''}${CASH_BANK.includes(a.group_name) ? ' cb' : ''}" data-i="${i}">
-      <span class="nm">${esc(a.name.toUpperCase())}</span><span class="st">${esc((a.city ?? '').toUpperCase())}</span>
+    rowsBox.innerHTML = view.map((a, i) => `<div class="r${i === sel ? ' sel' : ''}${a.has_due ? ' due' : ''}${CASH_BANK.includes(a.group_name) ? ' cb' : ''}${a.is_readonly ? ' shared-co' : ''}" data-i="${i}">
+      <span class="nm"><span class="nm-txt">${creditDot(creditStatus(a))}${a.unique_ledger_code ? `<span class="lc-tag">${esc(a.unique_ledger_code)}</span>` : ''}${esc(a.name.toUpperCase())}</span><span style="display:inline-flex;gap:4px;align-items:center;flex-shrink:0;">${ledgerRowStatusTag(a.approval_status)}${a.is_readonly ? `<span class="co-tag" title="View-only from ${esc(a.company_name || '')}">🔒 ${esc(a.company_code || a.company_short || a.company_name || '')}</span>` : ''}</span></span><span class="st">${esc((a.city ?? '').toUpperCase())}</span>
       <span class="n">${a.balance > 0.004 ? f2(a.balance) : ''}</span><span class="n">${a.balance < -0.004 ? f2(-a.balance) : ''}</span></div>`).join('');
     rowsBox.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
     const a = view[sel];
+    setFooterAccountNo(a?.account_no, a?.name);
+    const topStEl = screen.querySelector('.la-top-status') as HTMLElement | null;
+    if (topStEl) topStEl.innerHTML = a ? ledgerStatusPill(a.approval_status, true) : '';
+    const crossEl = screen.querySelector('.la-cross-os') as HTMLElement | null;
+    if (crossEl) {
+      const key = a ? a.name.trim().toUpperCase() : '';
+      const matches = key ? all.filter((x) => x.name.trim().toUpperCase() === key) : [];
+      if (matches.length > 1) {
+        const totalBal = r2(matches.reduce((s, x) => s + Number(x.balance || 0), 0));
+        const parts = matches.map((x) => {
+          const label = x.company_code || x.company_short || x.company_name || 'Co';
+          const amt = drcr(x.balance) || '0.00';
+          return `<span class="co-os-item${!x.is_readonly ? ' own' : ''}"><b>${esc(label)}:</b> ${esc(amt)}</span>`;
+        }).join('');
+        crossEl.innerHTML = `${parts}<span class="co-os-tot"><b>Total:</b> ${esc(drcr(totalBal) || '0.00')}</span>`;
+        crossEl.style.display = 'inline-flex';
+      } else {
+        crossEl.innerHTML = '';
+        crossEl.style.display = 'none';
+      }
+    }
     let det: Record<string, string> = {};
     if (a?.details) {
       try { det = JSON.parse(a.details); } catch { /* ignore */ }
@@ -289,17 +344,20 @@ export async function allLedgers() {
     const addrLines = (a?.address || det.address1 || a?.name || '').toUpperCase().split('\n');
 
     (screen.querySelector('.addr .body') as HTMLElement).innerHTML = !a ? '' : `
+      ${a.is_readonly ? `<div class="co-ro-note">VIEW ONLY — ${esc(a.company_name || '')}</div>` : ''}
       <div class="ad">${addrLines.map((l) => `<div>${esc(l)}</div>`).join('')}</div>
       <div class="g"><span>Phone:</span><span>${esc(phone)}</span><span></span><span></span></div>
       <div class="g"><span>DL.No:</span><span>${esc(dlNo)}</span><span>GSTN :</span><span>${esc(gstn)}</span></div>
       <div class="g"><span>Area :</span><span>${esc(area)}</span><span>Route:</span><span>${esc(route)}</span></div>
       <div class="g"><span>M.R. :</span><span>${esc(mr)}</span><span>State:</span><span>${esc(state)}</span></div>`;
     (screen.querySelector('.cur .body') as HTMLElement).innerHTML = !a ? '' : `
+      <div class="kv"><span>Code &nbsp;&nbsp;&nbsp;:</span><b>${esc(a.unique_ledger_code || '—')}</b> <span style="font-size:11px;color:#555;">(${esc(a.company_code || '—')} / ${esc(a.ledger_code || '—')})</span></div>
+      <div class="kv"><span>A/c No. :</span><b>${esc(a.account_no || '—')}</b></div>
       <div class="kv"><span>Opening :</span><b>${drcr(a.opening)}</b></div>
       <div class="kv"><span>Debit &nbsp;&nbsp;:</span><b>${f2(a.debit)} Dr</b></div>
       <div class="kv"><span>Credit &nbsp;:</span><b>${f2(a.credit)} Cr</b></div>
       <div class="kv"><span>Balance :</span><b>${drcr(a.balance)}</b></div>
-      <div class="kv"><span>Cr.Limit:</span><b>${a.credit_limit ? money(a.credit_limit) : '0.00'}</b></div>
+      <div class="kv"><span>Cr.Limit:</span><b>${a.credit_limit ? money(a.credit_limit) : '0.00'}</b>${creditBadge(creditStatus(a))}</div>
       <div class="kv"><span>Net &nbsp;&nbsp;&nbsp;&nbsp;:</span><b>${drcr(a.balance)}</b></div>
       <div class="kv"><span>Type &nbsp;&nbsp;&nbsp;:</span><b>${esc(a.group_name)}</b></div>`;
     const panel = screen.querySelector('.rv-status') as HTMLElement;
@@ -308,16 +366,22 @@ export async function allLedgers() {
     setTimeout(() => {   // only fetch for the line the cursor stops on
       if (seq !== statusSeq) return;
       const isSupp = a.group_name === 'Sundry Creditors';
-      api<Status>(`/ledgers/${a.id}/status?kind=${isSupp ? 'PURCHASE' : 'SALE'}`).then((s) => { if (seq === statusSeq) panel.innerHTML = statusHtml(s, isSupp); }).catch(() => {});
+      const coQ = a.is_readonly && a.company_id ? `&company_id=${a.company_id}` : '';
+      api<Status>(`/ledgers/${a.id}/status?kind=${isSupp ? 'PURCHASE' : 'SALE'}${coQ}`).then((s) => { if (seq === statusSeq) panel.innerHTML = statusHtml(s, isSupp); }).catch(() => {});
     }, 150);
   }
 
   function exportExcel() {
-    const headers = ['Ledger Name', 'Station', 'Group', 'Route', 'M.R.', 'Village', 'Phone', 'GSTIN', 'Debit Balance', 'Credit Balance', 'Net Balance'];
+    const headers = ['Unique Code', 'Company Code', 'Ledger ID', 'Ledger Name', 'Company', 'Access', 'Station', 'Group', 'Route', 'M.R.', 'Village', 'Phone', 'GSTIN', 'Debit Balance', 'Credit Balance', 'Net Balance'];
     const rows = view.map((a) => {
       const meta = getAccMeta(a);
       return [
+        a.unique_ledger_code ?? '',
+        a.company_code ?? '',
+        a.ledger_code ?? '',
         a.name,
+        a.company_name || company.name || '',
+        a.is_readonly ? 'View Only' : 'Own',
         a.city ?? '',
         a.group_name ?? '',
         meta.route,
@@ -332,7 +396,7 @@ export async function allLedgers() {
     });
     const totDr = view.filter((a) => a.balance > 0).reduce((s, a) => s + a.balance, 0);
     const totCr = view.filter((a) => a.balance < 0).reduce((s, a) => s - a.balance, 0);
-    rows.push(['Total', '', '', '', '', '', '', f2(totDr), f2(totCr), drcr(totDr - totCr)]);
+    rows.push(['Total', '', '', '', '', '', '', '', '', '', '', '', '', f2(totDr), f2(totCr), drcr(totDr - totCr)]);
     const suffix = filterState.route !== 'ALL' ? `_${filterState.route}` : (filterState.village !== 'ALL' ? `_${filterState.village}` : '');
     downloadCsv(`Ledger_Accounts${suffix}_Upto_${upto}.csv`, headers, rows);
   }
@@ -361,8 +425,15 @@ export async function allLedgers() {
     if (k === 'Enter' && view[sel]) { ledgerDisplay(view[sel] as unknown as Ledger, upto); return true; }
     if (k === 'F2') { askUpto(upto).then((d) => { if (d) { upto = d; load(); } }); return true; }
     if (k === 'F3' && view[sel]) {
+      if (view[sel].is_readonly && !isSuper()) {
+        toast(`View-only ledger from ${view[sel].company_name || 'another company'} — switch company (F1) to edit`, true);
+        return true;
+      }
       if (!canAction('ledger.list')) { toast('Access denied — your role cannot edit ledgers', true); return true; }
-      api<Ledger>(`/ledgers/${view[sel].id}`).then(async (l) => {
+      const crossCoId = view[sel].is_readonly ? view[sel].company_id : undefined;
+      const coQ = crossCoId ? `?company_id=${crossCoId}` : '';
+      api<Ledger>(`/ledgers/${view[sel].id}${coQ}`).then(async (l) => {
+        if (crossCoId) (l as any)._crossCoId = crossCoId;
         const { postSaveMenu } = await import('./ledgerform.ts');
         return postSaveMenu(l);
       }).then((l) => { if (l) load(); });
@@ -386,11 +457,11 @@ export async function ledgerAlteration(group?: string, mode: 'modify' | 'delete'
   const company = await api<any>('/company');
   const w = openWin('LEDGER ALTRATION', 'full', '');
   w.el.classList.add('marg');
-  w.setFoot('<span>Ledgers : <b class="la-foot-cnt">0</b></span><span>Range</span><span><b>F10</b>-Filter</span><span><b>F2</b>-New</span><span><b>F3</b>-Modify</span><span><b>Tab</b>-Search</span><span><b>Ctrl+F1</b>-Summary</span>');
+  w.setFoot('<span>Ledgers : <b class="la-foot-cnt">0</b></span><span>Range</span><span><b>F10</b>-Filter</span><span><b>F2</b>-New</span><span><b>F3</b>-Modify</span><span><b>Tab</b>-Search</span><span><b>Ctrl+F1</b>-Summary</span><span><b>Alt+X</b>-Export CSV</span><span><b>Alt+P</b>-PDF</span>');
   const screen = h('div', { class: `la-screen alteration${mode === 'delete' ? ' del-mode' : ''}` });
   screen.innerHTML = `
     <div class="la-main">
-      <div class="la-top"><span class="co-name">${esc(company.name.toUpperCase())}</span><span class="upto"></span></div>
+      <div class="la-top"><div class="la-top-row"><div class="la-top-left"><span class="co-name">${esc(company.name.toUpperCase())}</span><span class="la-top-status"></span></div></div><div class="upto"></div></div>
       <div class="la-filter-bar" style="display:none"></div>
       <div class="la-cols"><span></span><span></span><span>DEBIT</span><span>CREDIT</span></div>
       <div class="la-rows"></div>
@@ -405,6 +476,7 @@ export async function ledgerAlteration(group?: string, mode: 'modify' | 'delete'
   const btnFilter = h('button', { type: 'button', class: 'btn-filter', title: 'Filter Ledgers [F10]' }, '🔍 Filter');
   btnFilter.addEventListener('click', () => openFilter());
   bar.querySelector('.marg-bar-right')?.prepend(btnFilter);
+  addExportToMargBar(bar, { onCsv: () => exportAlterationCsv(), onPdf: () => printAlterationList() });
   screen.prepend(bar);
   w.body.append(screen);
   const rowsBox = screen.querySelector('.la-rows') as HTMLElement;
@@ -474,6 +546,11 @@ export async function ledgerAlteration(group?: string, mode: 'modify' | 'delete'
       if (q) {
         const matches = a.name.toLowerCase().includes(q)
           || (a.city && a.city.toLowerCase().includes(q))
+          || (a.company_name && a.company_name.toLowerCase().includes(q))
+          || (a.company_short && a.company_short.toLowerCase().includes(q))
+          || (a.company_code && a.company_code.toLowerCase().includes(q))
+          || (a.ledger_code && a.ledger_code.toLowerCase().includes(q))
+          || (a.unique_ledger_code && a.unique_ledger_code.toLowerCase().includes(q))
           || meta.village.toLowerCase().includes(q)
           || meta.route.toLowerCase().includes(q)
           || meta.mr.toLowerCase().includes(q)
@@ -512,10 +589,31 @@ export async function ledgerAlteration(group?: string, mode: 'modify' | 'delete'
   function draw() {
     (screen.querySelector('.upto') as HTMLElement).textContent = `Upto : ${dmy(upto)}`;
     rowsBox.innerHTML = view.map((a, i) => `<div class="r${i === sel ? ' sel' : ''}${a.has_due ? ' due' : ''}${CASH_BANK.includes(a.group_name) ? ' cb' : ''}" data-i="${i}">
-      <span class="nm">${esc(a.name.toUpperCase())}</span><span class="st">${esc((a.city ?? '').toUpperCase())}</span>
+      <span class="nm"><span class="nm-txt">${creditDot(creditStatus(a))}${a.unique_ledger_code ? `<span class="lc-tag">${esc(a.unique_ledger_code)}</span>` : ''}${esc(a.name.toUpperCase())}</span>${ledgerRowStatusTag(a.approval_status)}</span><span class="st">${esc((a.city ?? '').toUpperCase())}</span>
       <span class="n">${a.balance > 0.004 ? f2(a.balance) : ''}</span><span class="n">${a.balance < -0.004 ? f2(-a.balance) : ''}</span></div>`).join('');
     rowsBox.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
     const a = view[sel];
+    setFooterAccountNo(a?.account_no, a?.name);
+    const topStEl = screen.querySelector('.la-top-status') as HTMLElement | null;
+    if (topStEl) topStEl.innerHTML = a ? ledgerStatusPill(a.approval_status, true) : '';
+    const crossEl = screen.querySelector('.la-cross-os') as HTMLElement | null;
+    if (crossEl) {
+      const key = a ? a.name.trim().toUpperCase() : '';
+      const matches = key ? all.filter((x) => x.name.trim().toUpperCase() === key) : [];
+      if (matches.length > 1) {
+        const totalBal = r2(matches.reduce((s, x) => s + Number(x.balance || 0), 0));
+        const parts = matches.map((x) => {
+          const label = x.company_code || x.company_short || x.company_name || 'Co';
+          const amt = drcr(x.balance) || '0.00';
+          return `<span class="co-os-item${!x.is_readonly ? ' own' : ''}"><b>${esc(label)}:</b> ${esc(amt)}</span>`;
+        }).join('');
+        crossEl.innerHTML = `${parts}<span class="co-os-tot"><b>Total:</b> ${esc(drcr(totalBal) || '0.00')}</span>`;
+        crossEl.style.display = 'inline-flex';
+      } else {
+        crossEl.innerHTML = '';
+        crossEl.style.display = 'none';
+      }
+    }
     let det: Record<string, string> = {};
     if (a?.details) {
       try { det = JSON.parse(a.details); } catch { /* ignore */ }
@@ -536,11 +634,13 @@ export async function ledgerAlteration(group?: string, mode: 'modify' | 'delete'
       <div class="g"><span>Area :</span><span>${esc(area)}</span><span>Route:</span><span>${esc(route)}</span></div>
       <div class="g"><span>M.R. :</span><span>${esc(mr)}</span><span>State:</span><span>${esc(state)}</span></div>`;
     (screen.querySelector('.cur .body') as HTMLElement).innerHTML = !a ? '' : `
+      <div class="kv"><span>Code &nbsp;&nbsp;&nbsp;:</span><b>${esc(a.unique_ledger_code || '—')}</b> <span style="font-size:11px;color:#555;">(${esc(a.company_code || '—')} / ${esc(a.ledger_code || '—')})</span></div>
+      <div class="kv"><span>A/c No. :</span><b>${esc(a.account_no || '—')}</b></div>
       <div class="kv"><span>Opening :</span><b>${drcr(a.opening)}</b></div>
       <div class="kv"><span>Debit &nbsp;&nbsp;:</span><b>${f2(a.debit)} Dr</b></div>
       <div class="kv"><span>Credit &nbsp;:</span><b>${f2(a.credit)} Cr</b></div>
       <div class="kv"><span>Balance :</span><b>${drcr(a.balance)}</b></div>
-      <div class="kv"><span>Cr.Limit:</span><b>${a.credit_limit ? money(a.credit_limit) : '0.00'}</b></div>
+      <div class="kv"><span>Cr.Limit:</span><b>${a.credit_limit ? money(a.credit_limit) : '0.00'}</b>${creditBadge(creditStatus(a))}</div>
       <div class="kv"><span>Net &nbsp;&nbsp;&nbsp;&nbsp;:</span><b>${drcr(a.balance)}</b></div>
       <div class="kv"><span>Type &nbsp;&nbsp;&nbsp;:</span><b>${esc(a.group_name)}</b></div>`;
     const panel = screen.querySelector('.rv-status') as HTMLElement;
@@ -606,6 +706,8 @@ export async function ledgerAlteration(group?: string, mode: 'modify' | 'delete'
       return true;
     }
     if (k === 'F10') { openFilter(); return true; }
+    if (k === 'Alt+X') { exportAlterationCsv(); return true; }
+    if (k === 'Alt+P' || k === 'Ctrl+P') { printAlterationList(); return true; }
     if (k === 'Tab') { find.focus(); find.select(); return true; }
     if (k === 'Escape') {
       if (find.value) { find.value = ''; filter(); return true; }
@@ -614,6 +716,46 @@ export async function ledgerAlteration(group?: string, mode: 'modify' | 'delete'
     }
     return false;
   };
+
+  function exportAlterationCsv() {
+    const headers = ['Ledger Name', 'Station', 'Group', 'Route', 'M.R.', 'Village', 'Phone', 'GSTIN', 'State', 'Opening', 'Debit', 'Credit', 'Net Balance', 'Credit Limit'];
+    const rows = view.map((a) => {
+      const meta = getAccMeta(a);
+      return [
+        a.name,
+        a.city ?? '',
+        a.group_name ?? '',
+        meta.route,
+        meta.mr,
+        meta.village,
+        meta.phone,
+        meta.gstin,
+        a.state ?? '',
+        drcr(a.opening),
+        f2(a.debit),
+        f2(a.credit),
+        drcr(a.balance),
+        a.credit_limit ? f2(a.credit_limit) : '0.00',
+      ];
+    });
+    const totDr = view.filter((a) => a.balance > 0).reduce((s, a) => s + a.balance, 0);
+    const totCr = view.filter((a) => a.balance < 0).reduce((s, a) => s - a.balance, 0);
+    rows.push(['Total', `${view.length} ledgers`, '', '', '', '', '', '', '', '', f2(totDr), f2(totCr), drcr(totDr - totCr), '']);
+    downloadCsv(`Ledgers_${upto}.csv`, headers, rows);
+  }
+
+  function printAlterationList() {
+    const html = `<h2>${esc(company.name)}</h2><h3 style="text-align:center">LEDGER ACCOUNTS &nbsp; Upto ${dmy(upto)}</h3>
+      <table class="grid"><tr><th>Ledger</th><th>Station</th><th>Route</th><th>M.R.</th><th class="n">Debit</th><th class="n">Credit</th></tr>
+      ${view.map((a) => {
+        const meta = getAccMeta(a);
+        return `<tr><td>${esc(a.name)}</td><td>${esc(a.city ?? '')}</td><td>${esc(meta.route)}</td><td>${esc(meta.mr)}</td><td class="n">${a.balance > 0.004 ? money(a.balance) : ''}</td><td class="n">${a.balance < -0.004 ? money(-a.balance) : ''}</td></tr>`;
+      }).join('')}
+      <tr class="total"><td colspan="4"><b>Total</b></td><td class="n"><b>${money(view.filter((a) => a.balance > 0).reduce((s, a) => s + a.balance, 0))}</b></td>
+        <td class="n"><b>${money(-view.filter((a) => a.balance < 0).reduce((s, a) => s + a.balance, 0))}</b></td></tr></table>`;
+    import('./billing.ts').then((m) => m.printHtml(html, 1));
+  }
+
   await load();
   find.focus();
 }
@@ -675,7 +817,8 @@ export function ledgerDisplay(l: Ledger, to = today()): Promise<void> {
 interface Line { key: string; cells: string[]; debit: number; credit: number; bal?: number; entry?: Entry; from?: string; to?: string; bold?: boolean }
 
 async function ledgerView(l: Ledger, view: View, from: string, to: string): Promise<void> {
-  const d = await api<{ ledger: any; opening: number; rows: Entry[] }>(`/reports/ledger/${l.id}?from=${from}&to=${to}`);
+  const coQ = l.is_readonly && l.company_id ? `&company_id=${l.company_id}` : '';
+  const d = await api<{ ledger: any; opening: number; rows: Entry[] }>(`/reports/ledger/${l.id}?from=${from}&to=${to}${coQ}`);
   const company = await api<any>('/company');
   const title = { ledger: 'LEDGER', monthly: 'MONTHLY LEDGER', daily: 'DAILY LEDGER', summary: 'LEDGER SUMMARY' }[view];
   const heads: Record<View, string[]> = {
@@ -727,7 +870,7 @@ async function ledgerView(l: Ledger, view: View, from: string, to: string): Prom
     w.setFoot(`<span><b>Enter</b>-${view === 'ledger' ? 'Open Entry' : view === 'summary' ? '' : 'Open'}</span><span><b>F2</b>-Date</span><span><b>Alt+X</b>-Excel</span><span><b>Alt+P</b>-PDF</span><span><b>Esc</b>-Exit</span>`);
     const screen = h('div', { class: 'lv-screen' });
     screen.innerHTML = `
-      <div class="lv-top"><span class="co">${esc(company.name)}</span><span>Period : ${dmy(from)} - ${dmy(to)}</span></div>
+      <div class="lv-top"><span class="co">${esc(l.is_readonly && l.company_name ? `${l.company_name} (VIEW ONLY)` : company.name)}</span><span>Period : ${dmy(from)} - ${dmy(to)}</span></div>
       <div class="lv-name">${esc(l.name.toUpperCase())}${l.city ? ` , ${esc(l.city.toUpperCase())}` : ''}</div>
       <div class="lv-cols">${heads[view].map((x, i) => `<span class="${i === 2 && view !== 'ledger' ? 'n' : ''}">${x}</span>`).join('')}<span class="n">DEBIT</span><span class="n">CREDIT</span><span class="n">${view === 'summary' ? '' : 'BALANCE'}</span></div>
       <div class="lv-rows"></div>
@@ -749,6 +892,10 @@ async function ledgerView(l: Ledger, view: View, from: string, to: string): Prom
     };
     const open = (x: Line) => {
       if (x.entry) {
+        if (l.is_readonly) {
+          toast(`View-only ledger from ${l.company_name || 'another company'}`, true);
+          return;
+        }
         const e = x.entry;
         if (e.source === 'BILL') {
           const bills = lines.filter((y) => y.entry?.source === 'BILL').map((y) => ({ id: y.entry!.source_id, type: y.entry!.vtype }));

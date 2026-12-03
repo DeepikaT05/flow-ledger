@@ -1,10 +1,11 @@
 // SALE ENTRY — modelled on the MARG ERP 9+ screen: header (Name / Bill No. / M.R. /
 // Date / Type), the PRODUCT grid, the item + batch pickers, MODE OF PAYMENT and
 // the "Exit W/o Save" box. Everything is driven from the keyboard.
-import { api, esc, toast, h, today, money, openWin, topWin, type Win, alertBox } from './ui.ts';
+import { api, esc, toast, h, today, money, openWin, topWin, type Win, alertBox, setFooterAccountNo } from './ui.ts';
 import { margBar, margPop, popList, margConfirm, margNumber, margAsk } from './margui.ts';
 import { billDetails, pickBillItems, pickSold, saveInBox, type ReturnInfo } from './salereturn.ts';
 import { ledgerForm, itemForm, type Ledger, type Item } from './masters.ts';
+import { creditStatus, creditBadge } from './creditlimit.ts';
 import { canAction, seeCost, canBackdate, session, NO_DATE } from './session.ts';
 import { isJewellery, pickJewelItem, jewelDetail, askPurchaseRef, pickSaleRef, jwFromRef, partyHistory, partyMetal, type JwLine, type JwRef } from './jewellery.ts';
 
@@ -126,9 +127,9 @@ export async function pickParty(initial = '', group?: string): Promise<Ledger | 
       { title: 'Station', get: (r) => (r.city ?? '').toUpperCase(), width: '25%' },
       { title: 'Balance', get: (r) => (Math.abs(r.balance) > 0.004 ? `${f2(Math.abs(r.balance))} ${r.balance >= 0 ? 'Dr' : 'Cr'}` : ''), num: true, width: '25%' },
     ],
-    rowCls: (r) => (r.balance < -0.004 ? 'due' : ''),
+    rowCls: (r) => `${r.balance < -0.004 ? 'due' : ''} ${(() => { const c = creditStatus(r).level; return c === 'none' ? '' : `cl-row-${c}`; })()}`,
     detail: (r) => !r ? '' : `<div>Address&nbsp;: <b>${esc((r.address || r.name).toUpperCase())}</b></div><div>[${esc(r.group_name)}]</div>
-      <div>Cr.Limit&nbsp;: <b>${r.credit_limit ? money(r.credit_limit) : '0.00'}</b></div><div>[${r.gstin ? esc(r.gstin) : 'UNREGISTERED'}]</div>
+      <div>Cr.Limit&nbsp;: <b>${r.credit_limit ? money(r.credit_limit) : '0.00'}</b>${creditBadge(creditStatus(r))}</div><div>[${r.gstin ? esc(r.gstin) : 'UNREGISTERED'}]</div>
       <div>Phone&nbsp;&nbsp;&nbsp;: <b>${esc(r.phone ?? '')}</b></div><div>[${esc((r.state ?? '').toUpperCase())}]</div>
       <div>D.L.No.&nbsp;: &nbsp; &nbsp; S.T.No.:</div><div></div>
       <div>Area&nbsp;&nbsp;&nbsp;&nbsp;: &nbsp; &nbsp; Route&nbsp;&nbsp;:</div><div></div>`,
@@ -585,7 +586,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       <div class="kv"><span class="k">MRP Value :</span><b>${f2(mrpValue)}</b></div>
       <div class="kv"><span class="k">Amount :</span><b>${f2(gross)}</b></div>
       <div class="kv"><span class="k">Balance :</span><b>${party ? f2(Math.abs(party.balance + (PARTY_DR.has(type) ? net : -net))) : '0.00'}</b></div>
-      <div class="kv"><span class="k">Cr.Limit :</span><b>${party?.credit_limit ? f2(party.credit_limit) : '0.00'}</b></div>`;
+      <div class="kv"><span class="k">Cr.Limit :</span><b>${party?.credit_limit ? f2(party.credit_limit) : '0.00'}</b>${party && (type === 'SALE' || type === 'SALE_CHALLAN') ? creditBadge(creditStatus(party, editing ? 0 : net)) : ''}</div>`;
     screen.querySelector('.info3')!.innerHTML = `
       <div class="kv"><span class="k">VALUE OF GOODS</span><b>${f2(taxable)}</b></div>
       <div class="kv"><span class="k">DISCOUNT</span><b>${f2(gross - taxable)}</b></div>
@@ -622,6 +623,11 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   function setParty(l: Ledger) {
     party = l;
     nameI.value = l.name.toUpperCase();
+    setFooterAccountNo(l.account_no, l.name);
+    if ((type === 'SALE' || type === 'SALE_CHALLAN') && l.approval_status && l.approval_status !== 'Active') {
+      const reason = l.approval_remarks ? ` (${l.approval_remarks})` : '';
+      toast(`⚠ Credit sales blocked: "${l.name}" is ${l.approval_status}${reason}`, true);
+    }
     saleType = (l.state || company.state) === company.state ? 'LOCAL' : 'CENTRAL';
     typeI.value = saleType;
     dirty = true;
@@ -753,6 +759,20 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         dirty = true; renderRows(); focusCell(rowIdx, 'qty');
         return;
       }
+      // Batch sticker barcode (BT + batch id, printed from Batch Details): that item + batch directly.
+      if (/^BT\d{3,}$/i.test(typed.trim())) {
+        const hit = await api<Batch | null>(`/batches/scan/${encodeURIComponent(typed.trim())}`).catch(() => null);
+        if (hit?.id) {
+          rows[rowIdx] = {
+            item_id: hit.item_id, name: String(hit.item_name).toUpperCase(), pack: (hit.pack ?? '').toUpperCase(), batch_id: hit.id, batch: hit.batch,
+            expiry: hit.expiry, qty: 1, free: 0, rate: isPurchase(type) ? (hit.purchase_rate ?? 0) : netRate(hit.rate ?? 0, hit.gst_rate), disc: 0, gst: hit.gst_rate,
+            mrp: hit.mrp, cost: hit.purchase_rate, stock: hit.stock, unit: hit.unit,
+          };
+          dirty = true; renderRows(); focusCell(rowIdx, 'qty');
+          return;
+        }
+        toast(`Batch barcode ${typed.trim().toUpperCase()} not found`, true);
+      }
       const it = await pickProduct(typed, jewel);
       if (!it) { focusCell(rowIdx, 'name'); return; }
       // Purchase / purchase challan / sale return bring stock in: a new batch can be typed here.
@@ -834,6 +854,19 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   async function save() {
     if (!party) { toast('Select party first', true); partyStep(); return; }
     if (!totals().live.length) { toast('Enter at least one product', true); focusCell(0, 'name'); return; }
+    if ((type === 'SALE' || type === 'SALE_CHALLAN') && !payments.length && party.approval_status && party.approval_status !== 'Active') {
+      const reason = party.approval_remarks ? ` (${party.approval_remarks})` : '';
+      toast(`Credit sale blocked: "${party.name}" is ${party.approval_status}${reason}. Only Active ledgers can take credit.`, true);
+      return;
+    }
+    if ((type === 'SALE' || type === 'SALE_CHALLAN') && !payments.length) {
+      const cl = creditStatus(party, editing ? 0 : totals().net);
+      if (cl.level === 'red') {
+        toast(cl.stop ? `Credit billing stopped for "${party.name}" (Stop Billing = Yes).`
+          : `Credit Limit exceeded for "${party.name}": ${cl.pct.toFixed(0)}% of limit ${money(cl.limit)} — no more credit allowed.`, true);
+        return;
+      }
+    }
     try {
       const body = collect();
       const res = editing ? await api<any>(`/bills/${editing}`, { method: 'PUT', body }) : await api<any>('/bills', { method: 'POST', body });

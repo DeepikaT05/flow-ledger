@@ -1,5 +1,6 @@
 import qrcode from 'qrcode-generator';
-import { esc, api } from './ui.ts';
+import { esc, api, openWin } from './ui.ts';
+import { margBar } from './margui.ts';
 import { isJewellery } from './jewellery.ts';
 
 export interface JewelTag {
@@ -102,13 +103,52 @@ export function tagOfItem(it: any): JewelTag {
   return { code, name: it?.name || 'PRODUCT', gw, less, nw, mkg, metal };
 }
 
+/** BARCODE PRINTING box (MARG: Print = no. of labels). The count starts at the item's stock
+ *  and can be changed to any number. Resolves null on Esc. */
+export function askStickerCount(it: any): Promise<number | null> {
+  return new Promise((resolve) => {
+    const stock = Math.floor(Number(it?.stock) || 0);
+    const def = stock > 0 ? stock : 1;
+    const w = openWin('BARCODE PRINTING', 'small', '');
+    w.el.classList.add('marg', 'marg-subbox');
+    w.setFoot('<span class="help-badge">HELP</span><span><b>Enter</b> Print</span><span><b>+/-</b> Change</span><span><b>Esc</b> Cancel</span>');
+    const row = (l: string, v: string) => `<div class="sb-row"><span class="sb-l">${l}</span><span class="sb-c">:</span><b>${esc(v)}</b></div>`;
+    w.body.innerHTML = `${margBar('BARCODE PRINTING').outerHTML}
+      <div class="sb-wrap" style="min-width:380px">
+        ${row('Item', String(it?.name ?? '').toUpperCase())}
+        ${row('Packing', String(it?.pack ?? '').toUpperCase())}
+        ${it?.batch ? row('Batch', String(it.batch)) : ''}
+        ${row('Stock', `${stock} ${String(it?.unit ?? '')}`)}
+        <div class="sb-row"><span class="sb-l">Print</span><span class="sb-c">:</span><input class="stk-n" value="${def}" style="width:90px;text-align:right;font-weight:bold"> <span style="margin-left:6px;color:#555">Stickers</span></div>
+        <div class="sb-row" style="font-size:12px;color:#555">Default = stock quantity. Type any number of stickers.</div>
+      </div>`;
+    const inp = w.body.querySelector('.stk-n') as HTMLInputElement;
+    inp.focus();
+    inp.select();
+    inp.addEventListener('input', () => { inp.value = inp.value.replace(/[^0-9]/g, ''); });
+    let done = false;
+    const finish = (v: number | null) => { if (done) return; done = true; w.close(); resolve(v); };
+    w.onKey = (_e, k) => {
+      if (k === 'Enter') { const n = Math.floor(Number(inp.value)); if (n > 0) finish(n); else { inp.value = '1'; inp.select(); } return true; }
+      if (k === 'Escape') { finish(null); return true; }
+      if (k === '+' || k === 'ArrowUp') { inp.value = String((Number(inp.value) || 0) + 1); return true; }
+      if (k === '-' || k === 'ArrowDown') { inp.value = String(Math.max(1, (Number(inp.value) || 0) - 1)); return true; }
+      return false;
+    };
+  });
+}
+
 export async function printItemTag(it: any) {
   const co = await api<any>('/company').catch(() => ({}));
   if (isJewellery(co?.business_type)) {
     printJewelTagWeb(tagOfItem(it));
   } else {
-    const { printAgroStickerWeb, agroTagOfItem } = await import('./agrotag.ts');
-    printAgroStickerWeb(agroTagOfItem(it, co));
+    const n = await askStickerCount(it);
+    if (!n) return;
+    const { printAgroStickerWeb, printMultipleAgroStickersWeb, agroTagOfItem } = await import('./agrotag.ts');
+    const tag = agroTagOfItem(it, co);
+    if (n === 1) printAgroStickerWeb(tag, '1up-left');
+    else printMultipleAgroStickersWeb(Array.from({ length: n }, () => ({ ...tag })), '2up');
   }
 }
 

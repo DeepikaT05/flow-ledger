@@ -1,4 +1,5 @@
 import { api, openWin, GridList, confirmBox, toast, money, esc, today, fmtDate, pick, reloadOnClose } from './ui.ts';
+import { addExportToWin, exportGridCsv } from './export.ts';
 import { pickLedger, type Ledger } from './masters.ts';
 import { canAction, canBackdate, canDelete, session, NO_DATE, NO_DELETE } from './session.ts';
 
@@ -265,7 +266,7 @@ export async function voucherEntry(initialType: string, voucherId?: number) {
 }
 
 export async function voucherList(type: string) {
-  const w = openWin(`${V_TITLE[type]} Book / Modify`, 'full', '<span><b>Enter / F3</b> Modify</span><span><b>F2</b> New</span><span><b>Del</b> Delete</span><span><b>Esc</b> Close</span>');
+  const w = openWin(`${V_TITLE[type]} Book / Modify`, 'full', '<span><b>Enter / F3</b> Modify</span><span><b>F2</b> New</span><span><b>Alt+X</b> Export CSV</span><span><b>Del</b> Delete</span><span><b>Esc</b> Close</span>');
   w.body.style.height = '100%';
   const g = new GridList<any>(w.body, [
     { title: 'Date', get: (r) => fmtDate(r.date) }, { title: 'No.', get: (r) => r.no },
@@ -273,11 +274,19 @@ export async function voucherList(type: string) {
     { title: 'Amount', get: (r) => r.amount, money: true },
   ], (r) => `${r.no} ${r.ledgers} ${r.narration}`);
   g.footerRow = (rows) => `<tr class="total"><td colspan="4">Total (${rows.length})</td><td class="n">${money(rows.reduce((s, r) => s + r.amount, 0))}</td></tr>`;
+  const exportCsv = () => exportGridCsv(
+    `${(V_TITLE[type] ?? type).replace(/[^a-zA-Z0-9_-]/g, '_')}_Book.csv`,
+    g.cols,
+    g.view,
+    ['Total', `${g.view.length}`, '', '', g.view.reduce((s, r) => s + Number(r.amount || 0), 0).toFixed(2)],
+  );
+  addExportToWin(w, { onCsv: exportCsv });
   const load = async () => g.setRows(await api(`/vouchers?type=${type}`), true);
   await load();
   g.focus();
   w.onKey = (_e, k) => {
     if (g.nav(k)) return true;
+    if (k === 'Alt+X') { exportCsv(); return true; }
     const cur = g.current;
     if ((k === 'Enter' || k === 'F3') && cur) { voucherEntry(cur.type, cur.id); reloadOnClose(load); return true; }
     if (k === 'F2') { import('./receipt.ts').then((m) => m.receiptEntry(type as any)); reloadOnClose(load); return true; }

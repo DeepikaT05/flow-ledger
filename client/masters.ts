@@ -1,8 +1,16 @@
 import { api, openWin, GridList, formWin, confirmBox, toast, pick, money, drcr, esc, type Field } from './ui.ts';
 import { seeCost, canDelete, NO_DELETE } from './session.ts';
 import { productScreen } from './productform.ts';
+import { addExportToWin, downloadCsv, exportGridCsv } from './export.ts';
 
-export interface Ledger { id: number; name: string; group_id: number; group_name: string; nature: string; city: string; phone: string; gstin: string; state: string; address: string; opening: number; opening_type: string; credit_limit: number; balance: number; is_system: number; details?: string }
+export interface Ledger {
+  id: number; name: string; group_id: number; group_name: string; nature: string; city: string; phone: string;
+  gstin: string; state: string; address: string; opening: number; opening_type: string; credit_limit: number;
+  balance: number; is_system: number; details?: string;
+  company_id?: number; company_name?: string; company_short?: string; is_readonly?: boolean;
+  company_code?: string; ledger_code?: string; unique_ledger_code?: string;
+  account_no?: string; approval_status?: string; approval_remarks?: string;
+}
 export interface Item { id: number; name: string; company: string; unit: string; pack: string; hsn: string; gst_rate: number; mrp: number; sale_rate: number; purchase_rate: number; opening_stock: number; min_stock: number; reorder_qty: number; stock: number; expiry?: string; batch?: string }
 interface Group { id: number; name: string; nature: string }
 
@@ -33,14 +41,17 @@ export async function pickLedger(title = 'Select Party', group?: string, initial
 }
 
 export async function groupList() {
-  const w = openWin('Account Groups', 'mid', '<span><b>F2</b> Add</span><span><b>Esc</b> Close</span>');
+  const w = openWin('Account Groups', 'mid', '<span><b>F2</b> Add</span><span><b>Alt+X</b> Export CSV</span><span><b>Esc</b> Close</span>');
   w.body.style.height = '60vh';
   const g = new GridList<Group>(w.body, [{ title: 'Group', get: (r) => r.name }, { title: 'Nature', get: (r) => r.nature }], (r) => r.name);
   const load = async () => g.setRows(await api<Group[]>('/groups'));
+  const exportCsv = () => exportGridCsv('Account_Groups.csv', g.cols, g.view);
+  addExportToWin(w, { onCsv: exportCsv });
   await load();
   g.focus();
   w.onKey = (_e, k) => {
     if (g.nav(k)) return true;
+    if (k === 'Alt+X') { exportCsv(); return true; }
     if (k === 'F2') { groupForm().then((r) => r && load()); return true; }
     return false;
   };
@@ -92,7 +103,7 @@ export async function priceList(byCompany = false) {
     company = c.name;
   }
   const w = openWin(`Price List${byCompany ? ` : ${company || '(No Company)'}` : ' : All Items'}`, 'wide',
-    '<span><b>Enter</b> Change Rates</span><span><b>F2</b> New Item</span><span><b>Esc</b> Close</span>');
+    '<span><b>Enter</b> Change Rates</span><span><b>F2</b> New Item</span><span><b>Alt+X</b> Export CSV</span><span><b>Esc</b> Close</span>');
   w.body.style.height = '100%';
   const g = new GridList<Item>(w.body, [
     { title: 'Item Name', get: (r) => r.name }, { title: 'Pack', get: (r) => r.pack }, { title: 'Company', get: (r) => r.company },
@@ -105,10 +116,17 @@ export async function priceList(byCompany = false) {
     all = await api<Item[]>('/items');
     g.setRows(byCompany ? all.filter((i) => (i.company || '') === company) : all, true);
   };
+  const exportCsv = () => exportGridCsv(
+    `Price_List${byCompany && company ? `_${company.replace(/[^a-zA-Z0-9_-]/g, '_')}` : ''}.csv`,
+    g.cols,
+    g.view,
+  );
+  addExportToWin(w, { onCsv: exportCsv });
   await load();
   g.focus();
   w.onKey = (_e, k) => {
     if (g.nav(k)) return true;
+    if (k === 'Alt+X') { exportCsv(); return true; }
     const cur = g.current;
     if (k === 'Enter' && cur) { rateUpdate(cur).then((r) => { if (r) load(); }); return true; }
     if (k === 'F2') { itemForm().then((r) => r && load()); return true; }
@@ -164,16 +182,23 @@ export async function companyForm() {
 
 export async function partyGstList() {
   const rows = await api<Ledger[]>('/ledgers?group=Sundry Debtors,Sundry Creditors');
-  const w = openWin('Party GST No. / State', 'wide', '<span><b>F2</b> Add</span><span><b>F3</b> Modify</span><span><b>Esc</b> Close</span>');
+  const w = openWin('Party GST No. / State', 'wide', '<span><b>F2</b> Add</span><span><b>F3</b> Modify</span><span><b>Alt+X</b> Export CSV</span><span><b>Esc</b> Close</span>');
   w.body.style.height = '100%';
   const g = new GridList<Ledger>(w.body, [
     { title: 'Party', get: (r) => r.name }, { title: 'Group', get: (r) => r.group_name },
     { title: 'GSTIN', get: (r) => r.gstin || '— Unregistered —' }, { title: 'State', get: (r) => r.state },
   ], (r) => r.name);
+  const exportCsv = () => downloadCsv(
+    'Party_GST_List.csv',
+    ['Party', 'Group', 'GSTIN', 'State', 'Station', 'Phone'],
+    g.view.map((r) => [r.name, r.group_name, r.gstin || '', r.state || '', r.city || '', r.phone || '']),
+  );
+  addExportToWin(w, { onCsv: exportCsv });
   g.setRows(rows);
   g.focus();
   w.onKey = (_e, k) => {
     if (g.nav(k)) return true;
+    if (k === 'Alt+X') { exportCsv(); return true; }
     const reload = async () => g.setRows(await api('/ledgers?group=Sundry Debtors,Sundry Creditors'), true);
     if (k === 'F2') { ledgerForm().then((r) => r && reload()); return true; }
     if (k === 'F3' && g.current) { ledgerForm(g.current).then((r) => r && reload()); return true; }
@@ -184,16 +209,19 @@ export async function partyGstList() {
 // ------------------------------------------------------------------ salesman (M.R.) master
 interface Salesman { id: number; name: string; area: string }
 export async function salesmanList() {
-  const w = openWin('Salesman Master (M.R.)', 'mid', '<span><b>F2</b> Add</span><span><b>Esc</b> Close</span>');
+  const w = openWin('Salesman Master (M.R.)', 'mid', '<span><b>F2</b> Add</span><span><b>Alt+X</b> Export CSV</span><span><b>Esc</b> Close</span>');
   w.body.style.height = '55vh';
   const g = new GridList<Salesman>(w.body, [
     { title: 'Salesman / M.R.', get: (r) => r.name }, { title: 'Area', get: (r) => r.area },
   ], (r) => r.name);
   const load = async () => g.setRows(await api<Salesman[]>('/salesmen'), true);
+  const exportCsv = () => exportGridCsv('Salesman_Master.csv', g.cols, g.view);
+  addExportToWin(w, { onCsv: exportCsv });
   await load();
   g.focus();
   w.onKey = (_e, k) => {
     if (g.nav(k)) return true;
+    if (k === 'Alt+X') { exportCsv(); return true; }
     if (k === 'F2') {
       formWin('Add Salesman', [
         { name: 'name', label: 'Name', required: true, upper: true },
@@ -207,24 +235,24 @@ export async function salesmanList() {
 
 export async function masterStats() {
   const [l, i, g] = await Promise.all([api<Ledger[]>('/ledgers'), api<Item[]>('/items'), api<Group[]>('/groups')]);
-  const w = openWin('Master Statistics', 'small', '<span><b>Esc</b> Close</span>');
+  const w = openWin('Master Statistics', 'small', '<span><b>Alt+X</b> Export CSV</span><span><b>Esc</b> Close</span>');
+  const statsRows: [string, string | number][] = [
+    ['Account Groups', g.length],
+    ['Ledgers', l.length],
+    ['Customers', l.filter((x) => x.group_name === 'Sundry Debtors').length],
+    ['Suppliers', l.filter((x) => x.group_name === 'Sundry Creditors').length],
+    ['Items', i.length],
+    ['Stock Value (Purchase Rate)', seeCost() ? money(i.reduce((s, x) => s + x.stock * x.purchase_rate, 0)) : '****'],
+  ];
+  const exportCsv = () => downloadCsv('Master_Statistics.csv', ['Metric', 'Value'], statsRows);
+  addExportToWin(w, { onCsv: exportCsv });
   w.body.innerHTML = `<table class="grid">
-    <tr><td>Account Groups</td><td class="n">${g.length}</td></tr>
-    <tr><td>Ledgers</td><td class="n">${l.length}</td></tr>
-    <tr><td>Customers</td><td class="n">${l.filter((x) => x.group_name === 'Sundry Debtors').length}</td></tr>
-    <tr><td>Suppliers</td><td class="n">${l.filter((x) => x.group_name === 'Sundry Creditors').length}</td></tr>
-    <tr><td>Items</td><td class="n">${i.length}</td></tr>
-    <tr><td>Stock Value (Purchase Rate)</td><td class="n">${seeCost() ? money(i.reduce((s, x) => s + x.stock * x.purchase_rate, 0)) : '****'}</td></tr></table>`;
+    ${statsRows.map(([k, v]) => `<tr><td>${esc(k)}</td><td class="n">${esc(String(v))}</td></tr>`).join('')}</table>`;
+  w.onKey = (_e, k) => { if (k === 'Alt+X') { exportCsv(); return true; } return false; };
 }
 
 export async function exportLedgers() {
   const rows = await api<Ledger[]>('/ledgers');
   const head = ['Name', 'Group', 'Address', 'City', 'Phone', 'GSTIN', 'State', 'Opening', 'Dr/Cr', 'Balance'];
-  const q = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const csv = [head.join(','), ...rows.map((r) => [r.name, r.group_name, r.address, r.city, r.phone, r.gstin, r.state, r.opening, r.opening_type, r.balance].map(q).join(','))].join('\r\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
-  a.download = 'ledgers.csv';
-  a.click();
-  toast('Ledger export downloaded');
+  downloadCsv('ledgers.csv', head, rows.map((r) => [r.name, r.group_name, r.address, r.city, r.phone, r.gstin, r.state, r.opening, r.opening_type, r.balance]));
 }

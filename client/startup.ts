@@ -5,9 +5,10 @@ import { api, esc, h, openWin, toast, alertBox, confirmBox } from './ui.ts';
 import { margBar } from './margui.ts';
 import { companyScreen } from './companyform.ts';
 import { setSession, token, isSuper, type Session } from './session.ts';
+import { downloadCsv, addExportToMargBar, downloadFromServer } from './export.ts';
 
 export type User = Session;
-export interface Company { id: number; name: string; station: string; address1: string; address2: string; gstin: string; state: string; details?: string }
+export interface Company { id: number; name: string; station: string; address1: string; address2: string; gstin: string; state: string; company_code?: string; details?: string }
 interface Year { id: number; code: string; fy_start: string; fy_end: string; backup_upto: string | null; freez_upto: string | null }
 
 let booting = false;
@@ -24,7 +25,7 @@ const MAIN_HINT = document.getElementById('hintbar')!.textContent ?? '';
 /** Bottom-left info panel: the highlighted company's name and address. */
 function setInfo(c: Partial<Company> | null) {
   document.getElementById('companyinfo')!.innerHTML = !c ? '' :
-    [c.name + (c.station && c.station !== c.name ? `-${c.station}` : ''), c.address1, c.address2, c.gstin ? `GSTIN:${c.gstin}` : '']
+    [c.name + (c.company_code ? `-${c.company_code}` : ''), c.address1, c.address2, c.gstin ? `GSTIN:${c.gstin}` : '']
       .filter(Boolean).map((t) => `<div>${esc(t)}</div>`).join('');
 }
 
@@ -105,7 +106,7 @@ export async function changeCompany(): Promise<boolean> {
 async function chooseCompany(required: boolean): Promise<boolean> {
   let last: number | undefined = open?.company.id;
   for (;;) {
-    hint('F8/Enter-Select F2-New F3-Edit');
+    hint('F8/Enter-Select F2-New F3-Edit Alt+E-Export Company Alt+Z-ZIP All');
     const c = await companyList(last, required);
     if (!c) { if (open) setInfo(null); return false; }
     last = c.id;
@@ -121,7 +122,7 @@ async function chooseCompany(required: boolean): Promise<boolean> {
           open = { company: c, yearId: y.id };
           return true;
         }
-        hint('F8/Enter-Select F2-New F3-Edit');
+        hint('F8/Enter-Select F2-New F3-Edit Alt+E-Export Company Alt+Z-ZIP All');
         continue;
       }
       if (opt === 'C') await backup(c);
@@ -208,7 +209,21 @@ function companyList(startId: number | undefined, required: boolean): Promise<Co
     w.el.classList.add('marg', 'marg-companies');
     w.setFoot('');
     inDesktop(w);
-    w.body.append(margBar('LIST OF COMPANIES'));
+    const bar = margBar('LIST OF COMPANIES');
+    const exportCsv = () => downloadCsv(
+      'Companies_List.csv',
+      ['Company Code', 'Company Name', 'Address 1', 'Address 2', 'GSTIN', 'State'],
+      rows.map((r) => [r.company_code ?? '', r.name, r.address1 ?? '', r.address2 ?? '', r.gstin ?? '', r.state ?? '']),
+    );
+    addExportToMargBar(bar, { onCsv: exportCsv });
+    // ZIP of every company (each company's own ZIP inside), next to Export CSV.
+    const zipAll = () => downloadFromServer('/companies/export/all', 'FlowLedger_All_Companies.zip');
+    const exportOne = (c?: Company) => { if (c?.id) downloadFromServer(`/companies/${c.id}/export-zip`, `${c.name}.zip`); };
+    const zipBtn = h('button', { type: 'button', class: 'btn-export-zip', title: 'ZIP of ALL companies — full data of every company (CSV, Tally, Marg, JSON, backup) [Alt+Z]', tabindex: '-1' },
+      '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" style="vertical-align:-1px;margin-right:3px"><path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-2 6h-2v2h2v2h-2v2h-2v-2h2v-2h-2v-2h2v-2h-2V8h2v2h2v2z"/></svg><span>ZIP (All Companies)</span>');
+    zipBtn.addEventListener('click', (e) => { e.stopPropagation(); zipAll(); });
+    bar.querySelector('.export-btn-group')?.append(zipBtn);
+    w.body.append(bar);
     const list = h('div', { class: 'co-rows' });
     const find = h('div', { class: 'co-find' }, '<span>Name ?</span><span class="brk">[</span>');
     const input = h('input', { autocomplete: 'off', spellcheck: false });
@@ -223,7 +238,7 @@ function companyList(startId: number | undefined, required: boolean): Promise<Co
         return;
       }
       list.innerHTML = rows.map((r, i) => `<div class="co-row${i === sel ? ' sel' : ''}" data-i="${i}">
-        <span>${esc(r.name)}</span><span>${esc(r.station)}</span></div>`).join('');
+        <span>${esc(r.name)}</span><span class="co-right"><span class="co-code">${esc(r.company_code || '')}</span><button type="button" class="co-exp" data-i="${i}" tabindex="-1" title="Export all data of this company as ZIP [Alt+E]">&#8681; Export</button></span></div>`).join('');
       list.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
       setInfo(rows[sel] ?? null);
     };
@@ -236,14 +251,16 @@ function companyList(startId: number | undefined, required: boolean): Promise<Co
       const q = input.value.trim();
       if (!q) return;
       const i = rows.findIndex((r) => r.name.startsWith(q));
-      const j = i >= 0 ? i : rows.findIndex((r) => r.name.includes(q) || r.station.startsWith(q));
+      const j = i >= 0 ? i : rows.findIndex((r) => r.name.includes(q) || (r.company_code ?? '').startsWith(q));
       if (j >= 0) { sel = j; draw(); }
     });
     list.addEventListener('click', (e) => {
+      const ex = (e.target as HTMLElement).closest('.co-exp') as HTMLElement | null;
+      if (ex) { e.stopPropagation(); exportOne(rows[Number(ex.dataset.i)]); input.focus(); return; }
       const r = (e.target as HTMLElement).closest('.co-row') as HTMLElement | null;
       if (r) { sel = Number(r.dataset.i); draw(); input.focus(); }
     });
-    list.addEventListener('dblclick', () => finish(rows[sel]));
+    list.addEventListener('dblclick', (e) => { if ((e.target as HTMLElement).closest('.co-exp')) return; finish(rows[sel]); });
 
     let done = false;
     const finish = (v: Company | null) => { if (done || (v && !v.id)) return; done = true; w.close(); resolve(v); };
@@ -260,6 +277,9 @@ function companyList(startId: number | undefined, required: boolean): Promise<Co
     };
 
     w.onKey = (_e, k) => {
+      if (k === 'Alt+X') { exportCsv(); return true; }
+      if (k === 'Alt+Z') { zipAll(); return true; }
+      if (k === 'Alt+E') { exportOne(rows[sel]); return true; }
       if (k === 'ArrowDown' || k === 'ArrowUp') {
         sel = Math.min(rows.length - 1, Math.max(0, sel + (k === 'ArrowDown' ? 1 : -1)));
         input.value = '';
@@ -288,7 +308,7 @@ function companyMenu(c: Company): Promise<string | null> {
     w.el.className = 'win marg marg-comenu';
     w.el.parentElement!.classList.add('clear');
     w.setFoot('');
-    w.body.append(margBar(c.station ? `${c.station}:${c.name}` : c.name));
+    w.body.append(margBar(c.company_code ? `${c.company_code}:${c.name}` : c.name));
     const box = h('div', { class: 'opts' });
     w.body.append(box);
     let sel = 0;

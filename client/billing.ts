@@ -3,6 +3,7 @@ import { type Ledger } from './masters.ts';
 import { saleEntry } from './sale.ts';
 import { canDelete, NO_DELETE } from './session.ts';
 import { qrSvg } from './jeweltag.ts';
+import { addExportToWin, exportGridCsv } from './export.ts';
 
 export const BILL_TITLE: Record<string, string> = {
   SALE: 'Sale Bill', PURCHASE: 'Purchase Bill', SALE_CHALLAN: 'Sale Challan', PURCHASE_CHALLAN: 'Purchase Challan',
@@ -12,7 +13,7 @@ export const BILL_TITLE: Record<string, string> = {
 export async function billList(type: string) {
   const types = type.split(',');
   const w = openWin(`Modify ${BILL_TITLE[types[0]] ?? 'Bill'}`, 'full',
-    '<span><b>Enter / F3</b> Modify</span><span><b>F2</b> New</span><span><b>F10</b> Print</span><span><b>Del</b> Delete</span><span><b>Esc</b> Close</span>');
+    '<span><b>Enter / F3</b> Modify</span><span><b>F2</b> New</span><span><b>F10</b> Print</span><span><b>Alt+X</b> Export CSV</span><span><b>Del</b> Delete</span><span><b>Esc</b> Close</span>');
   w.body.style.height = '100%';
   const g = new GridList<any>(w.body, [
     { title: 'Date', get: (r) => fmtDate(r.date) }, { title: 'Bill No.', get: (r) => r.no },
@@ -22,11 +23,24 @@ export async function billList(type: string) {
   ], (r) => `${r.no} ${r.party}`);
   g.footerRow = (rows) => `<tr class="total"><td colspan="4">Total (${rows.length} bills)</td><td class="n">${money(rows.reduce((s, r) => s + r.taxable, 0))}</td>
     <td class="n">${money(rows.reduce((s, r) => s + r.tax, 0))}</td><td class="n">${money(rows.reduce((s, r) => s + r.net, 0))}</td></tr>`;
+  const exportCsv = () => exportGridCsv(
+    `${(BILL_TITLE[types[0]] ?? 'Bills').replace(/[^a-zA-Z0-9_-]/g, '_')}_List.csv`,
+    g.cols,
+    g.view,
+    [
+      'Total', `${g.view.length} bills`, '', '',
+      g.view.reduce((s, r) => s + Number(r.taxable || 0), 0).toFixed(2),
+      g.view.reduce((s, r) => s + Number(r.tax || 0), 0).toFixed(2),
+      g.view.reduce((s, r) => s + Number(r.net || 0), 0).toFixed(2),
+    ],
+  );
+  addExportToWin(w, { onCsv: exportCsv });
   const load = async () => g.setRows(await api(`/bills?type=${type}`), true);
   await load();
   g.focus();
   w.onKey = (_e, k) => {
     if (g.nav(k)) return true;
+    if (k === 'Alt+X') { exportCsv(); return true; }
     const cur = g.current;
     if ((k === 'Enter' || k === 'F3') && cur) { saleEntry(cur.type, cur.id); reloadOnClose(load); return true; }
     if (k === 'F2') { saleEntry(types[0]); reloadOnClose(load); return true; }

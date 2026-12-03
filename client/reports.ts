@@ -5,7 +5,7 @@ import { BILL_TITLE } from './billing.ts';
 import { saleEntry as billEntry } from './sale.ts';
 import { V_TITLE } from './vouchers.ts';
 import { seeCost } from './session.ts';
-import { downloadCsv, createExportButtons, addExportToMargBar } from './export.ts';
+import { downloadCsv, createExportButtons, addExportToMargBar, addExportToWin } from './export.ts';
 import { margBar, margPop } from './margui.ts';
 
 const dmy = (iso: string) => (iso ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}` : '');
@@ -34,7 +34,7 @@ async function reportWin<T extends Record<string, any>>(opts: {
 }) {
   const p = { from: opts.from ?? fyStart(), to: opts.to ?? today() };
   const w = openWin(opts.title, 'full', (opts.period ? '<span><b>F2</b> Change Period</span>' : '') + (opts.onEnter ? '<span><b>Enter</b> Open</span>' : '') +
-    (opts.extraFoot ?? '') + '<span><b>Alt+X</b> Excel</span><span><b>F10/Alt+P</b> PDF</span><span><b>Esc</b> Close</span>');
+    (opts.extraFoot ?? '') + '<span><b>Alt+X</b> Export CSV</span><span><b>F10/Alt+P</b> PDF</span><span><b>Esc</b> Close</span>');
   w.body.style.height = '100%';
   const head = h('div', { class: 'party-info', style: 'font-size:14px;margin-bottom:4px' });
   w.body.append(head);
@@ -146,16 +146,35 @@ export async function profitLoss() {
   const totExp = exp.reduce((s, r) => s + r.balance, 0) + opening;
   const totInc = inc.reduce((s, r) => s - r.balance, 0) + stock;
   const profit = totInc - totExp;
-  const w = openWin('Profit & Loss A/c', 'full', '<span><b>F10</b> Print</span><span><b>Esc</b> Close</span>');
+  const w = openWin('Profit & Loss A/c', 'full', '<span><b>Alt+X</b> Export CSV</span><span><b>F10</b> Print</span><span><b>Esc</b> Close</span>');
   const side = (rows: [string, number][]) => rows.map(([n, v]) => `<tr><td>${esc(n)}</td><td class="n">${money(v)}</td></tr>`).join('');
   const left: [string, number][] = [['Opening Stock', opening], ...exp.map((r) => [r.name, r.balance] as [string, number])];
   const right: [string, number][] = [...inc.map((r) => [r.name, -r.balance] as [string, number]), ['Closing Stock', stock]];
   if (profit >= 0) left.push(['Net Profit', profit]); else right.push(['Net Loss', -profit]);
   const total = Math.max(totExp, totInc);
+  const exportCsv = () => {
+    const maxLen = Math.max(left.length, right.length);
+    const csvRows: (string | number)[][] = [];
+    for (let i = 0; i < maxLen; i++) {
+      csvRows.push([
+        left[i]?.[0] ?? '',
+        left[i] ? f2(left[i][1]) : '',
+        right[i]?.[0] ?? '',
+        right[i] ? f2(right[i][1]) : '',
+      ]);
+    }
+    csvRows.push(['Total', f2(total), 'Total', f2(total)]);
+    downloadCsv(`Profit_Loss_${today()}.csv`, ['Expenses / Debit', 'Debit Amount', 'Income / Credit', 'Credit Amount'], csvRows);
+  };
+  addExportToWin(w, { onCsv: exportCsv, onPdf: () => window.print() });
   w.body.innerHTML = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
     <table class="grid"><tr><th>Expenses / Debit</th><th class="n">Amount</th></tr>${side(left)}<tr class="total"><td>Total</td><td class="n">${money(total)}</td></tr></table>
     <table class="grid"><tr><th>Income / Credit</th><th class="n">Amount</th></tr>${side(right)}<tr class="total"><td>Total</td><td class="n">${money(total)}</td></tr></table></div>`;
-  w.onKey = (_e, k) => { if (k === 'F10') { window.print(); return true; } return false; };
+  w.onKey = (_e, k) => {
+    if (k === 'Alt+X') { exportCsv(); return true; }
+    if (k === 'F10' || k === 'Alt+P' || k === 'Ctrl+P') { window.print(); return true; }
+    return false;
+  };
 }
 
 export async function balanceSheet() {
@@ -170,28 +189,87 @@ export async function balanceSheet() {
   liab.push(['Opening Stock (Capital)', opening]);
   if (pl >= 0) liab.push(['Profit & Loss A/c', pl]); else asset.push(['Profit & Loss A/c (Loss)', -pl]);
   const tl = liab.reduce((s, x) => s + x[1], 0), ta = asset.reduce((s, x) => s + x[1], 0);
-  const w = openWin('Balance Sheet', 'full', '<span><b>F10</b> Print</span><span><b>Esc</b> Close</span>');
+  const w = openWin('Balance Sheet', 'full', '<span><b>Alt+X</b> Export CSV</span><span><b>F10</b> Print</span><span><b>Esc</b> Close</span>');
+  const exportCsv = () => {
+    const maxLen = Math.max(liab.length, asset.length);
+    const csvRows: (string | number)[][] = [];
+    for (let i = 0; i < maxLen; i++) {
+      csvRows.push([
+        liab[i]?.[0] ?? '',
+        liab[i] ? f2(liab[i][1]) : '',
+        asset[i]?.[0] ?? '',
+        asset[i] ? f2(asset[i][1]) : '',
+      ]);
+    }
+    csvRows.push(['Total', f2(tl), 'Total', f2(ta)]);
+    if (Math.abs(tl - ta) > 0.01) csvRows.push(['Difference in opening balances', f2(tl - ta), '', '']);
+    downloadCsv(`Balance_Sheet_${today()}.csv`, ['Liabilities', 'Liability Amount', 'Assets', 'Asset Amount'], csvRows);
+  };
+  addExportToWin(w, { onCsv: exportCsv, onPdf: () => window.print() });
   const side = (rows: [string, number][]) => rows.map(([n, v]) => `<tr><td>${esc(n)}</td><td class="n">${money(v)}</td></tr>`).join('');
   w.body.innerHTML = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
     <table class="grid"><tr><th>Liabilities</th><th class="n">Amount</th></tr>${side(liab)}<tr class="total"><td>Total</td><td class="n">${money(tl)}</td></tr></table>
     <table class="grid"><tr><th>Assets</th><th class="n">Amount</th></tr>${side(asset)}<tr class="total"><td>Total</td><td class="n">${money(ta)}</td></tr></table></div>
     ${Math.abs(tl - ta) > 0.01 ? `<p class="cr">Difference in opening balances: ${money(tl - ta)}</p>` : ''}`;
-  w.onKey = (_e, k) => { if (k === 'F10') { window.print(); return true; } return false; };
+  w.onKey = (_e, k) => {
+    if (k === 'Alt+X') { exportCsv(); return true; }
+    if (k === 'F10' || k === 'Alt+P' || k === 'Ctrl+P') { window.print(); return true; }
+    return false;
+  };
 }
 
 // ------------------------------------------------------------------ outstanding / stock
 export function outstanding(kind: string) {
   const payable = kind === 'payable';
-  return reportWin<Ledger>({
-    title: `Outstanding - ${payable ? 'Payable (Creditors)' : 'Receivable (Debtors)'}`, search: (r) => r.name,
+  const statusDot = (st: string) => {
+    if (st === 'Active') return '🟢 Active';
+    if (st === 'Inactive') return '🔴 Inactive';
+    if (st === 'Blocked') return '🚫 Blocked';
+    if (st === 'Pending Approval') return '🟡 Pending Approval';
+    if (st === 'Rejected') return '⚫ Rejected';
+    return '🟠 Changes Requested';
+  };
+  let statusFilter = 'ALL';
+  let allRows: Ledger[] = [];
+  const res = reportWin<Ledger>({
+    title: `Outstanding - ${payable ? 'Payable (Creditors)' : 'Receivable (Debtors)'}`, search: (r) => `${r.name} ${r.unique_ledger_code ?? ''} ${r.approval_status ?? ''}`,
     cols: [
-      { title: 'Party', get: (r) => r.name }, { title: 'Station', get: (r) => r.city }, { title: 'Phone', get: (r) => r.phone },
+      { title: 'Party', get: (r) => r.name },
+      { title: 'Status', get: (r) => statusDot(r.approval_status || 'Active') },
+      { title: 'Station', get: (r) => r.city }, { title: 'Phone', get: (r) => r.phone },
       { title: 'Credit Limit', get: (r) => r.credit_limit, money: true }, { title: 'Balance', get: (r) => drcr(r.balance), num: true },
     ],
-    load: () => api(`/reports/outstanding?kind=${kind}`),
-    footer: (rows) => `<tr class="total"><td colspan="4">Total</td><td class="n">${drcr(rows.reduce((s, r) => s + r.balance, 0))}</td></tr>`,
+    load: async () => {
+      allRows = await api<Ledger[]>(`/reports/outstanding?kind=${kind}`);
+      return statusFilter === 'ALL' ? allRows : allRows.filter((r) => (r.approval_status || 'Active') === statusFilter);
+    },
+    footer: (rows) => `<tr class="total"><td colspan="5">Total</td><td class="n">${drcr(rows.reduce((s, r) => s + r.balance, 0))}</td></tr>`,
     onEnter: (r) => ledgerStatement(r),
   });
+  res.then(({ w, load }) => {
+    const bar = h('div', { class: 'os-filter-bar' });
+    const opts: [string, string][] = [
+      ['ALL', 'All Ledgers'],
+      ['Active', '🟢 Active'],
+      ['Inactive', '🔴 Inactive'],
+      ['Blocked', '🚫 Blocked'],
+      ['Pending Approval', '🟡 Pending Approval'],
+      ['Rejected', '⚫ Rejected'],
+      ['Changes Requested', '🟠 Changes Requested'],
+    ];
+    const renderBtns = () => {
+      bar.innerHTML = opts.map(([k, lbl]) =>
+        `<button type="button" class="os-filter-btn${statusFilter === k ? ' on' : ''}" data-st="${esc(k)}">${esc(lbl)}</button>`
+      ).join('');
+      bar.querySelectorAll<HTMLButtonElement>('.os-filter-btn').forEach((b) => {
+        b.onclick = () => { statusFilter = b.dataset.st || 'ALL'; renderBtns(); load(); };
+      });
+    };
+    renderBtns();
+    const head = w.body.querySelector('.party-info');
+    if (head) head.after(bar);
+  });
+  return res;
 }
 
 const stockCols: Col<any>[] = [
@@ -993,6 +1071,8 @@ export async function productSummary(side: 'SALE' | 'PURCHASE' = 'SALE') {
     if (titleEl) titleEl.textContent = titleText;
   };
 
+  // What Export CSV writes: the report's own data (plain numbers), filled by render().
+  let exportData: { headers: string[]; rows: (string | number)[][] } = { headers: [], rows: [] };
   async function load() {
     gridWrap.innerHTML = '<div style="padding:24px;text-align:center;font-size:16px;">Loading product summary...</div>';
     const pivotParam = mode === 'summary' ? '' : `&pivot=${mode}`;
@@ -1044,6 +1124,13 @@ export async function productSummary(side: 'SALE' | 'PURCHASE' = 'SALE') {
 
       const grandQty = items.reduce((s, it) => s + (byItem.get(it)?.totalQty ?? 0), 0);
       const grandAmt = items.reduce((s, it) => s + (byItem.get(it)?.totalAmt ?? 0), 0);
+      exportData = {
+        headers: ['Product Name', ...periods.flatMap((p) => [`${pHeader(p)} Qty`, `${pHeader(p)} Amount`]), 'Total Qty', 'Total Amount'],
+        rows: [
+          ...items.map((it) => { const d = byItem.get(it)!; return [it, ...periods.flatMap((p) => [d.qty[p] ?? 0, (d.amt[p] ?? 0).toFixed(2)]), d.totalQty, d.totalAmt.toFixed(2)]; }),
+          ['TOTAL', ...periodTotals.flatMap((t) => [t.qty, t.amt.toFixed(2)]), grandQty, grandAmt.toFixed(2)],
+        ],
+      };
 
       gridWrap.innerHTML = `
         <table class="grid ps-table">
@@ -1088,6 +1175,13 @@ export async function productSummary(side: 'SALE' | 'PURCHASE' = 'SALE') {
       const totTaxable = rows.reduce((s, r) => s + Number(r.taxable || 0), 0);
       const totTax = rows.reduce((s, r) => s + Number(r.tax || 0), 0);
       const totAmt = rows.reduce((s, r) => s + Number(r.amount || 0), 0);
+      exportData = {
+        headers: ['Date', 'Day', 'Product Name', 'Bills', 'Qty', 'Taxable', 'GST', 'Total Amount'],
+        rows: [
+          ...rows.map((r) => { const dt = r.period_key || r.month || ''; return [dt, dt ? new Date(`${dt}T00:00:00`).toLocaleString('en', { weekday: 'short' }) : '', r.name, r.bills ?? '', Number(r.qty || 0), Number(r.taxable || 0).toFixed(2), Number(r.tax || 0).toFixed(2), Number(r.amount || 0).toFixed(2)]; }),
+          ['TOTAL', '', `${rows.length} entries`, '', totQty, totTaxable.toFixed(2), totTax.toFixed(2), totAmt.toFixed(2)],
+        ],
+      };
 
       gridWrap.innerHTML = `
         <table class="grid ps-table">
@@ -1141,6 +1235,13 @@ export async function productSummary(side: 'SALE' | 'PURCHASE' = 'SALE') {
       const totTaxable = rows.reduce((s, r) => s + Number(r.taxable || 0), 0);
       const totTax = rows.reduce((s, r) => s + Number(r.tax || 0), 0);
       const totAmt = rows.reduce((s, r) => s + Number(r.amount || 0), 0);
+      exportData = {
+        headers: ['Product Name', 'Bills', 'Returns', 'Total Qty', 'Taxable Value', 'GST Amount', 'Total Amount'],
+        rows: [
+          ...rows.map((r) => [r.name, Number(r.bills || 0), Number(r.returns || 0), Number(r.qty || 0), Number(r.taxable || 0).toFixed(2), Number(r.tax || 0).toFixed(2), Number(r.amount || 0).toFixed(2)]),
+          [`TOTAL (${rows.length} Products)`, totBills, totRet, totQty, totTaxable.toFixed(2), totTax.toFixed(2), totAmt.toFixed(2)],
+        ],
+      };
 
       gridWrap.innerHTML = `
         <table class="grid ps-table">
@@ -1191,21 +1292,8 @@ export async function productSummary(side: 'SALE' | 'PURCHASE' = 'SALE') {
   }
 
   function exportExcel() {
-    const table = gridWrap.querySelector('table');
-    if (!table) return;
-    const headers: string[] = [];
-    table.querySelectorAll('thead th').forEach((th) => headers.push(th.textContent?.replace(/\s+/g, ' ').trim() || ''));
-    const rows: (string | number)[][] = [];
-    table.querySelectorAll('tbody tr').forEach((tr) => {
-      const row: (string | number)[] = [];
-      tr.querySelectorAll('td').forEach((td) => row.push(td.textContent?.replace(/\s+/g, ' ').trim() || ''));
-      rows.push(row);
-    });
-    table.querySelectorAll('tfoot tr').forEach((tr) => {
-      const row: (string | number)[] = [];
-      tr.querySelectorAll('td').forEach((td) => row.push(td.textContent?.replace(/\s+/g, ' ').trim() || ''));
-      rows.push(row);
-    });
+    if (!exportData.headers.length) { toast('Nothing to export', true); return; }
+    const { headers, rows } = exportData;
     downloadCsv(`Product_${what}_Summary_${mode.toUpperCase()}_${from}_${to}.csv`, headers, rows);
   }
 
@@ -1504,21 +1592,12 @@ export async function singleProductSale(itemOrId?: any, initFrom?: string, initT
   }
 
   function exportExcel() {
-    const table = gridWrap.querySelector('table');
-    if (!table) return;
-    const headers: string[] = [];
-    table.querySelectorAll('thead th').forEach((th) => headers.push(th.textContent?.replace(/\s+/g, ' ').trim() || ''));
-    const rows: (string | number)[][] = [];
-    table.querySelectorAll('tbody tr').forEach((tr) => {
-      const row: (string | number)[] = [];
-      tr.querySelectorAll('td').forEach((td) => row.push(td.textContent?.replace(/\s+/g, ' ').trim() || ''));
-      rows.push(row);
-    });
-    table.querySelectorAll('tfoot tr').forEach((tr) => {
-      const row: (string | number)[] = [];
-      tr.querySelectorAll('td').forEach((td) => row.push(td.textContent?.replace(/\s+/g, ' ').trim() || ''));
-      rows.push(row);
-    });
+    const f2x = (n: unknown) => Number(n || 0).toFixed(2);
+    const headers = ['Date', 'Bill No', 'Type', 'Party Name', 'Batch', 'Expiry', 'Qty', 'Free', 'Rate', 'Disc %', 'Taxable', 'GST', 'Amount'];
+    const rows: (string | number)[][] = filteredRows.map((r) => [r.date, r.no, BILL_TITLE[r.type] || r.type, r.party, r.batch || '', r.expiry || '',
+      Number(r.qty || 0), Number(r.free || 0), f2x(r.rate), Number(r.disc_pct || 0), f2x(r.taxable), f2x(r.tax), f2x(r.amount)]);
+    const sum = (k: string) => filteredRows.reduce((t, r) => t + Number(r[k] || 0), 0);
+    rows.push(['TOTAL', `${filteredRows.length} entries`, '', '', '', '', sum('qty'), sum('free'), '', '', f2x(sum('taxable')), f2x(sum('tax')), f2x(sum('amount'))]);
     const safeName = (itemNameEl.textContent || 'Item').replace(/[^a-zA-Z0-9_-]/g, '_');
     downloadCsv(`Product_Sale_${safeName}_${from}_${to}.csv`, headers, rows);
   }
@@ -1741,21 +1820,11 @@ export async function singleCompanySale(companyName?: string, initFrom?: string,
   }
 
   function exportExcel() {
-    const table = gridWrap.querySelector('table');
-    if (!table) return;
-    const headers: string[] = [];
-    table.querySelectorAll('thead th').forEach((th) => headers.push(th.textContent?.replace(/\s+/g, ' ').trim() || ''));
-    const rows: (string | number)[][] = [];
-    table.querySelectorAll('tbody tr').forEach((tr) => {
-      const row: (string | number)[] = [];
-      tr.querySelectorAll('td').forEach((td) => row.push(td.textContent?.replace(/\s+/g, ' ').trim() || ''));
-      rows.push(row);
-    });
-    table.querySelectorAll('tfoot tr').forEach((tr) => {
-      const row: (string | number)[] = [];
-      tr.querySelectorAll('td').forEach((td) => row.push(td.textContent?.replace(/\s+/g, ' ').trim() || ''));
-      rows.push(row);
-    });
+    const f2x = (n: unknown) => Number(n || 0).toFixed(2);
+    const headers = ['Product Name', 'Pack', 'Bills', 'Returns', 'Total Qty', 'Taxable', 'GST', 'Total Amount'];
+    const rows: (string | number)[][] = filteredRows.map((r) => [r.name, r.pack || '', Number(r.bills || 0), Number(r.returns || 0), Number(r.qty || 0), f2x(r.taxable), f2x(r.tax), f2x(r.amount)]);
+    const sum = (k: string) => filteredRows.reduce((t, r) => t + Number(r[k] || 0), 0);
+    rows.push([`TOTAL (${filteredRows.length} Products)`, '', sum('bills'), sum('returns'), sum('qty'), f2x(sum('taxable')), f2x(sum('tax')), f2x(sum('amount'))]);
     const safeName = (comp || 'Company').replace(/[^a-zA-Z0-9_-]/g, '_');
     downloadCsv(`Company_Sale_${safeName}_${from}_${to}.csv`, headers, rows);
   }
@@ -2017,21 +2086,11 @@ export async function singlePartySale(partyOrId?: any, initFrom?: string, initTo
   }
 
   function exportExcel() {
-    const table = gridWrap.querySelector('table');
-    if (!table) return;
-    const headers: string[] = [];
-    table.querySelectorAll('thead th').forEach((th) => headers.push(th.textContent?.replace(/\s+/g, ' ').trim() || ''));
-    const rows: (string | number)[][] = [];
-    table.querySelectorAll('tbody tr').forEach((tr) => {
-      const row: (string | number)[] = [];
-      tr.querySelectorAll('td').forEach((td) => row.push(td.textContent?.replace(/\s+/g, ' ').trim() || ''));
-      rows.push(row);
-    });
-    table.querySelectorAll('tfoot tr').forEach((tr) => {
-      const row: (string | number)[] = [];
-      tr.querySelectorAll('td').forEach((td) => row.push(td.textContent?.replace(/\s+/g, ' ').trim() || ''));
-      rows.push(row);
-    });
+    const f2x = (n: unknown) => Number(n || 0).toFixed(2);
+    const headers = ['Date', 'Bill No', 'Type', 'Mode', 'Items Sold', 'Gross', 'Discount', 'Taxable', 'GST', 'Net Amount'];
+    const rows: (string | number)[][] = filteredBills.map((r) => [r.date, r.no, BILL_TITLE[r.type] || r.type, r.mode, r.items_summary || '', f2x(r.gross), f2x(r.discount), f2x(r.taxable), f2x(r.tax), f2x(r.net)]);
+    const sum = (k: string) => filteredBills.reduce((t, r) => t + Number(r[k] || 0), 0);
+    rows.push([`TOTAL (${filteredBills.length} Bills)`, '', '', '', '', f2x(sum('gross')), f2x(sum('discount')), f2x(sum('taxable')), f2x(sum('tax')), f2x(sum('net'))]);
     const safeName = (partyNameEl.textContent || 'Party').replace(/[^a-zA-Z0-9_-]/g, '_');
     downloadCsv(`Party_Sale_${safeName}_${from}_${to}.csv`, headers, rows);
   }

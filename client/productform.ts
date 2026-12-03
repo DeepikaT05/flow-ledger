@@ -158,8 +158,8 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
         const exp = (byKey('expiry') as HTMLInputElement)?.value.trim() || '11/2028';
         const rate = (byKey('sale_rate') as HTMLInputElement)?.value.trim() || (byKey('mrp') as HTMLInputElement)?.value.trim() || '99';
         const compName = (company as any)?.name || 'TAMRAKAR AGROTECH';
-        const station = (company as any)?.station || '';
-        const companyStr = station && !compName.includes(station) ? `${compName} ${station}` : compName;
+        const code = (company as any)?.company_code || '';
+        const companyStr = code && !compName.includes(code) ? `${compName} ${code}` : compName;
         import('./agrotag.ts').then((m) => m.printAgroStickerWeb({
           company: companyStr,
           name: pack && !pName.toLowerCase().includes(pack.toLowerCase()) ? `${pName} ${pack}` : pName,
@@ -227,8 +227,8 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
         const exp = (byKey('expiry') as HTMLInputElement)?.value.trim() || '11/2028';
         const rate = (byKey('sale_rate') as HTMLInputElement)?.value.trim() || (byKey('mrp') as HTMLInputElement)?.value.trim() || '99';
         const compName = (company as any)?.name || 'TAMRAKAR AGROTECH';
-        const station = (company as any)?.station || '';
-        const companyStr = station && !compName.includes(station) ? `${compName} ${station}` : compName;
+        const code = (company as any)?.company_code || '';
+        const companyStr = code && !compName.includes(code) ? `${compName} ${code}` : compName;
         import('./agrotag.ts').then((m) => {
           qrBox!.innerHTML = `
             <div style="font-size: 8.5px; font-weight: 800; color: #0f766e; text-transform: uppercase; margin-bottom: 2px;">📦 AGROTECH STICKER (QR WITH DETAILS)</div>

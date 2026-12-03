@@ -4,6 +4,7 @@ import { api, openWin, GridList, formWin, confirmBox, toast, esc } from './ui.ts
 import { type Perm } from '../shared/perms.ts';
 import { SPECIAL, MENU_LEAVES } from '../shared/menuPerms.ts';
 import { session } from './session.ts';
+import { addExportToWin, downloadCsv, exportGridCsv } from './export.ts';
 
 interface Role { id: number; name: string; is_super: number; perms: string[]; users: number }
 interface UserRow { id: number; name: string; role_id: number; role: string; is_super: number }
@@ -14,7 +15,7 @@ const roleOptions = (roles: Role[]) => roles.map((r) => ({ value: r.id, label: r
 export async function usersWindow() {
   const w = openWin('Users', 'wide',
     '<span><b>F2</b> New User</span><span><b>F3</b> Change Role</span><span><b>F4</b> Reset Password</span>' +
-    '<span><b>F6</b> Roles &amp; Permissions</span><span><b>Del</b> Delete</span><span><b>Esc</b> Close</span>');
+    '<span><b>F6</b> Roles &amp; Permissions</span><span><b>Alt+X</b> Export CSV</span><span><b>Del</b> Delete</span><span><b>Esc</b> Close</span>');
   w.body.style.height = '100%';
   const g = new GridList<UserRow>(w.body, [
     { title: 'User Name', get: (r) => r.name + (r.id === session()?.id ? '  (you)' : '') },
@@ -26,10 +27,13 @@ export async function usersWindow() {
     [roles] = await Promise.all([api<Role[]>('/roles')]);
     g.setRows(await api<UserRow[]>('/users'), true);
   };
+  const exportCsv = () => exportGridCsv('Users.csv', g.cols, g.view);
+  addExportToWin(w, { onCsv: exportCsv });
   await load();
   g.focus();
   w.onKey = (_e, k) => {
     if (g.nav(k)) return true;
+    if (k === 'Alt+X') { exportCsv(); return true; }
     const cur = g.current;
     if (k === 'F2') {
       formWin('New User', [
@@ -70,7 +74,7 @@ export async function rolesWindow() {
   const w = openWin('Roles & Permissions  (Passwords & Powers)', 'wide',
     '<span><b>↑↓</b> Role</span><span><b>Enter / →</b> Edit permissions</span><span><b>Space</b> Tick / untick</span>' +
     '<span><b>*</b> Whole group</span><span><b>Ctrl+W</b> Save</span><span><b>F2</b> New Role</span><span><b>F3</b> Rename</span>' +
-    '<span><b>F5</b> Copy Role</span><span><b>Del</b> Delete Role</span><span><b>Esc</b> Close</span>');
+    '<span><b>F5</b> Copy Role</span><span><b>Alt+X</b> Export CSV</span><span><b>Del</b> Delete Role</span><span><b>Esc</b> Close</span>');
   w.body.style.height = '100%';
   w.body.innerHTML = `<div class="roles-screen">
     <div class="roles-left"><div class="roles-head">ROLES</div><div class="roles-list"></div></div>
@@ -92,6 +96,17 @@ export async function rolesWindow() {
   ];
   const ALL_KEYS = rows.map((p) => p.key);
   const role = () => roles[sel];
+  const exportCsv = () => {
+    const csvRows: (string | number)[][] = [];
+    for (const r of roles) {
+      const set = new Set(r.perms ?? []);
+      for (const p of rows) {
+        csvRows.push([r.name, r.users, r.is_super ? 'Yes' : 'No', p.group, p.label, p.key, r.is_super || set.has(p.key) ? 'Allowed' : 'Denied']);
+      }
+    }
+    downloadCsv('Roles_Permissions.csv', ['Role', 'Users', 'SuperAdmin', 'Group', 'Permission', 'Key', 'Access'], csvRows);
+  };
+  addExportToWin(w, { onCsv: exportCsv });
 
   const load = async (keepName?: string) => {
     roles = await api<Role[]>('/roles');
@@ -164,6 +179,7 @@ export async function rolesWindow() {
 
   w.onKey = (_e, k) => {
     const r = role();
+    if (k === 'Alt+X') { exportCsv(); return true; }
     if (k === 'Ctrl+W') { save(); return true; }
     if (k === 'F2') { leaveOk().then(() => newRole()); return true; }
     if (k === 'F5' && r) { leaveOk().then(() => newRole(r)); return true; }

@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 import { DEFAULT_ROLES } from '../shared/perms.ts';
 import { menuPermsFromFeatures, leavesForAction } from '../shared/menuPerms.ts';
 import { USER_MENU, type MenuEntry } from '../client/menu.ts';
@@ -41,8 +41,28 @@ CREATE TABLE IF NOT EXISTS ledgers (
   address TEXT, city TEXT, phone TEXT, gstin TEXT, state TEXT,
   opening REAL NOT NULL DEFAULT 0, opening_type TEXT NOT NULL DEFAULT 'Dr',
   credit_limit REAL NOT NULL DEFAULT 0, is_system INTEGER NOT NULL DEFAULT 0,
-  details TEXT NOT NULL DEFAULT '{}'
+  details TEXT NOT NULL DEFAULT '{}',
+  company_id INTEGER,
+  ledger_code TEXT,
+  unique_ledger_code TEXT,
+  account_no TEXT NOT NULL DEFAULT '',
+  approval_status TEXT NOT NULL DEFAULT 'Active' CHECK (approval_status IN ('Pending Approval','Active','Inactive','Rejected','Changes Requested')),
+  created_by INTEGER,
+  created_by_name TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT '',
+  approval_remarks TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS ledger_approval_history (
+  id INTEGER PRIMARY KEY,
+  ledger_id INTEGER NOT NULL REFERENCES ledgers(id) ON DELETE CASCADE,
+  previous_status TEXT NOT NULL,
+  new_status TEXT NOT NULL,
+  action_by_id INTEGER,
+  action_by_name TEXT NOT NULL DEFAULT '',
+  action_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  remarks TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_lah_ledger ON ledger_approval_history(ledger_id, id);
 CREATE TABLE IF NOT EXISTS items (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE,   -- unique together with pack (items_name_pack)
   company TEXT, unit TEXT NOT NULL DEFAULT 'PCS', pack TEXT, hsn TEXT,
@@ -130,6 +150,15 @@ CREATE TABLE IF NOT EXISTS voucher_adjustments (
   amount REAL NOT NULL, remark TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_vadj_bill ON voucher_adjustments(bill_id);
+-- STORE MASTER (Masters → Master → Store Master): the stores / godowns of the company. MAIN STORE always exists.
+CREATE TABLE IF NOT EXISTS stores (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, short_name TEXT NOT NULL DEFAULT '',
+  store_type TEXT NOT NULL DEFAULT 'STORE', address1 TEXT NOT NULL DEFAULT '', address2 TEXT NOT NULL DEFAULT '',
+  station TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', contact_person TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'Active', is_system INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+INSERT OR IGNORE INTO stores (id, name, short_name, is_system) VALUES (1, 'MAIN STORE', 'MAIN', 1);
 `;
 // New columns on existing tables (ignored when they already exist).
 const COMPANY_ALTERS = [
@@ -139,6 +168,15 @@ const COMPANY_ALTERS = [
   "ALTER TABLE items ADD COLUMN batch TEXT DEFAULT ''",
   // CREATE LEDGER's full fields (contact person, phone off/res, DL, licence, VAT, food, route …), as JSON.
   "ALTER TABLE ledgers ADD COLUMN details TEXT NOT NULL DEFAULT '{}'",
+  'ALTER TABLE ledgers ADD COLUMN company_id INTEGER',
+  'ALTER TABLE ledgers ADD COLUMN ledger_code TEXT',
+  'ALTER TABLE ledgers ADD COLUMN unique_ledger_code TEXT',
+  "ALTER TABLE ledgers ADD COLUMN account_no TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE ledgers ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'Active'",
+  'ALTER TABLE ledgers ADD COLUMN created_by INTEGER',
+  "ALTER TABLE ledgers ADD COLUMN created_by_name TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE ledgers ADD COLUMN created_at TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE ledgers ADD COLUMN approval_remarks TEXT NOT NULL DEFAULT ''",
   // SALE RETURN: the customer's Party No. / Dt, the reason, the bill returned against and the calculation type.
   'ALTER TABLE bills ADD COLUMN ref_no TEXT',
   'ALTER TABLE bills ADD COLUMN ref_date TEXT',
@@ -206,11 +244,70 @@ function itemsUniqueByPack(d: DatabaseSync) {
   d.exec('CREATE UNIQUE INDEX IF NOT EXISTS items_name_pack ON items (name COLLATE NOCASE, pack COLLATE NOCASE)');
 }
 
+function ensureLedgerConstraints(d: DatabaseSync) {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS ledger_approval_history (
+      id INTEGER PRIMARY KEY,
+      ledger_id INTEGER NOT NULL REFERENCES ledgers(id) ON DELETE CASCADE,
+      previous_status TEXT NOT NULL,
+      new_status TEXT NOT NULL,
+      action_by_id INTEGER,
+      action_by_name TEXT NOT NULL DEFAULT '',
+      action_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      remarks TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS ix_lah_ledger ON ledger_approval_history(ledger_id, id);
+    UPDATE ledgers SET approval_status='Active' WHERE approval_status IS NULL OR approval_status='';
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_ledgers_company_code ON ledgers(company_id, ledger_code) WHERE company_id IS NOT NULL AND ledger_code IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS ux_ledgers_unique_code ON ledgers(unique_ledger_code) WHERE unique_ledger_code IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS ix_ledgers_ledger_code ON ledgers(ledger_code);
+    CREATE INDEX IF NOT EXISTS ix_ledgers_unique_code ON ledgers(unique_ledger_code);
+    CREATE TRIGGER IF NOT EXISTS trg_ledgers_code_validate_ins BEFORE INSERT ON ledgers
+    WHEN NEW.ledger_code IS NOT NULL OR NEW.unique_ledger_code IS NOT NULL
+    BEGIN
+      SELECT CASE
+        WHEN NEW.company_id IS NULL OR NEW.ledger_code IS NULL OR NEW.unique_ledger_code IS NULL
+          THEN RAISE(ABORT, 'company_id, ledger_code, and unique_ledger_code must all be provided')
+        WHEN length(NEW.ledger_code) != 4 OR NEW.ledger_code NOT GLOB '[0-9][0-9][0-9][0-9]' OR CAST(NEW.ledger_code AS INTEGER) < 1001
+          THEN RAISE(ABORT, 'ledger_code must be a 4-digit number >= 1001')
+        WHEN length(NEW.unique_ledger_code) != 7 OR NEW.unique_ledger_code NOT GLOB '[1-9][0-9][0-9][0-9][0-9][0-9][0-9]'
+          THEN RAISE(ABORT, 'unique_ledger_code must be a 7-digit numeric string')
+        WHEN substr(NEW.unique_ledger_code, 4, 4) != NEW.ledger_code
+          THEN RAISE(ABORT, 'unique_ledger_code must end with ledger_code')
+      END;
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_ledgers_code_validate_upd BEFORE UPDATE ON ledgers
+    WHEN NEW.ledger_code IS NOT NULL OR NEW.unique_ledger_code IS NOT NULL
+    BEGIN
+      SELECT CASE
+        WHEN NEW.company_id IS NULL OR NEW.ledger_code IS NULL OR NEW.unique_ledger_code IS NULL
+          THEN RAISE(ABORT, 'Invalid ledger identifiers')
+        WHEN length(NEW.ledger_code) != 4 OR NEW.ledger_code NOT GLOB '[0-9][0-9][0-9][0-9]' OR CAST(NEW.ledger_code AS INTEGER) < 1001
+          THEN RAISE(ABORT, 'ledger_code must be a 4-digit number >= 1001')
+        WHEN length(NEW.unique_ledger_code) != 7 OR NEW.unique_ledger_code NOT GLOB '[1-9][0-9][0-9][0-9][0-9][0-9][0-9]'
+          THEN RAISE(ABORT, 'unique_ledger_code must be a 7-digit numeric string')
+        WHEN substr(NEW.unique_ledger_code, 4, 4) != NEW.ledger_code
+          THEN RAISE(ABORT, 'unique_ledger_code must end with ledger_code')
+      END;
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_ledgers_code_immutable BEFORE UPDATE ON ledgers
+    WHEN OLD.ledger_code IS NOT NULL AND (
+      NEW.ledger_code IS NOT OLD.ledger_code OR
+      NEW.unique_ledger_code IS NOT OLD.unique_ledger_code OR
+      NEW.company_id IS NOT OLD.company_id
+    )
+    BEGIN
+      SELECT RAISE(ABORT, 'Ledger identifiers are permanent and cannot be modified');
+    END;
+  `);
+}
+
 /** Schema, account groups, system ledgers and the first year for a company file. `demo` adds sample data. */
 function initCompany(d: DatabaseSync, info: CompanyInfo, demo: boolean) {
   d.exec(COMPANY_SCHEMA);
   for (const sql of COMPANY_ALTERS) { try { d.exec(sql); } catch { /* column already there */ } }
   itemsUniqueByPack(d);
+  ensureLedgerConstraints(d);
   if (demo) demoExtras(d);   // also tops up an existing demo file (batches, modes, years)
   if (d.prepare('SELECT 1 FROM company').get()) return;
 
@@ -366,12 +463,54 @@ CREATE TABLE IF NOT EXISTS companies (
   address1 TEXT, address2 TEXT, gstin TEXT, state TEXT,
   file TEXT NOT NULL UNIQUE
 );
+-- Cross-company view-only ledger sharing (SuperAdmin-managed).
+CREATE TABLE IF NOT EXISTS company_ledger_shares (
+  target_company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  source_company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  PRIMARY KEY (target_company_id, source_company_id)
+);
+CREATE TABLE IF NOT EXISTS user_ledger_shares (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source_company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, source_company_id)
+);
+CREATE TABLE IF NOT EXISTS company_ledger_sequences (
+  company_id INTEGER PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
+  next_ledger_num INTEGER NOT NULL DEFAULT 1001 CHECK (next_ledger_num >= 1001)
+);
+`);
+try { sysDb.exec('ALTER TABLE companies ADD COLUMN company_code TEXT'); } catch { /* already there */ }
+sysDb.exec(`
+CREATE UNIQUE INDEX IF NOT EXISTS ux_companies_code ON companies(company_code) WHERE company_code IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_companies_code ON companies(company_code);
+CREATE TRIGGER IF NOT EXISTS trg_companies_code_validate_ins BEFORE INSERT ON companies
+WHEN NEW.company_code IS NOT NULL
+BEGIN
+  SELECT CASE
+    WHEN length(NEW.company_code) != 3 OR NEW.company_code NOT GLOB '[1-9][0-9][0-9]'
+      THEN RAISE(ABORT, 'company_code must be a 3-digit number between 100 and 999')
+  END;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_companies_code_validate_upd BEFORE UPDATE ON companies
+WHEN NEW.company_code IS NOT NULL
+BEGIN
+  SELECT CASE
+    WHEN length(NEW.company_code) != 3 OR NEW.company_code NOT GLOB '[1-9][0-9][0-9]'
+      THEN RAISE(ABORT, 'company_code must be a 3-digit number between 100 and 999')
+  END;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_companies_code_immutable BEFORE UPDATE ON companies
+WHEN OLD.company_code IS NOT NULL AND NEW.company_code IS NOT OLD.company_code
+BEGIN
+  SELECT RAISE(ABORT, 'company_code is permanent and cannot be modified');
+END;
 `);
 try { sysDb.exec('ALTER TABLE users ADD COLUMN role_id INTEGER REFERENCES roles(id)'); } catch { /* already there */ }
 try { sysDb.exec("ALTER TABLE users ADD COLUMN access_type TEXT NOT NULL DEFAULT 'BOTH'"); } catch { /* already there */ }
 try { sysDb.exec("ALTER TABLE users ADD COLUMN app_perms TEXT NOT NULL DEFAULT '{}'"); } catch { /* already there */ }
 // Companies the user may open, as "1,3"; '' = every company.
 try { sysDb.exec("ALTER TABLE users ADD COLUMN company_ids TEXT NOT NULL DEFAULT ''"); } catch { /* already there */ }
+try { sysDb.exec("ALTER TABLE users ADD COLUMN shared_ledger_mode TEXT NOT NULL DEFAULT 'DEFAULT'"); } catch { /* already there */ }
 // COMPANY CREATION's other fields (phone, licences, working style …) as JSON.
 try { sysDb.exec("ALTER TABLE companies ADD COLUMN details TEXT NOT NULL DEFAULT '{}'"); } catch { /* already there */ }
 export const SEED_DEMO = process.env.SEED_DEMO === 'true';
@@ -468,17 +607,141 @@ function seedSystem() {
 seedSystem();
 
 // ---------------------------------------------------------------- companies
-export interface CompanyRow { id: number; name: string; station: string; address1: string; address2: string; gstin: string; state: string; file: string }
+export interface CompanyRow { id: number; name: string; station: string; address1: string; address2: string; gstin: string; state: string; file: string; company_code: string | null }
 
 export const companyRow = (id: unknown) => sysDb.prepare('SELECT * FROM companies WHERE id=?').get(Number(id)) as CompanyRow | undefined;
 
 const open_ = new Map<string, DatabaseSync>([['marg.db', sysDb]]);
+let currentCompanyId = 0;
+
+/** Generate a random unique 3-digit numeric company_code in [100, 999]. */
+export function generateUniqueCompanyCode(): string {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const code = String(randomInt(100, 1000));
+    if (!sysDb.prepare('SELECT 1 FROM companies WHERE company_code=?').get(code)) return code;
+  }
+  throw new Error('Unable to allocate a unique 3-digit company_code');
+}
+
+/** Preview the next 4-digit ledger_code and 7-digit unique_ledger_code for a company without incrementing. */
+export function previewNextLedgerCodes(companyId: number): { company_id: number; company_code: string; next_ledger_code: string; next_unique_ledger_code: string } {
+  const c = companyRow(companyId);
+  if (!c) throw new Error('Company not found');
+  const code = String(c.company_code || '');
+  if (!/^[1-9]\d{2}$/.test(code)) throw new Error('Company code is not initialized');
+  const seq = sysDb.prepare('SELECT next_ledger_num FROM company_ledger_sequences WHERE company_id=?').get(companyId) as { next_ledger_num: number } | undefined;
+  const nextNum = Math.max(1001, Number(seq?.next_ledger_num ?? 1001));
+  const next_ledger_code = String(nextNum).padStart(4, '0');
+  return {
+    company_id: companyId,
+    company_code: code,
+    next_ledger_code,
+    next_unique_ledger_code: `${code}${next_ledger_code}`,
+  };
+}
+
+/**
+ * Concurrency-safe atomic ledger insertion:
+ * Allocates the next 4-digit ledger_code from company_ledger_sequences in sysDb,
+ * computes the 7-digit unique_ledger_code, and commits both DBs together (rolling back both on failure).
+ */
+export function createLedgerAtomic<T>(
+  companyId: number,
+  targetDb: DatabaseSync,
+  fn: (codes: { company_id: number; company_code: string; ledger_code: string; unique_ledger_code: string }) => T,
+): { result: T; codes: { company_id: number; company_code: string; ledger_code: string; unique_ledger_code: string } } {
+  const c = companyRow(companyId);
+  if (!c) throw new Error('Company not found');
+  const company_code = String(c.company_code || '');
+  if (!/^[1-9]\d{2}$/.test(company_code)) throw new Error('Company code is missing or invalid');
+
+  const sameDb = targetDb === sysDb;
+  sysDb.exec('BEGIN IMMEDIATE');
+  if (!sameDb) targetDb.exec('BEGIN IMMEDIATE');
+  try {
+    sysDb.prepare('INSERT OR IGNORE INTO company_ledger_sequences (company_id, next_ledger_num) VALUES (?, 1001)').run(companyId);
+    const seqRow = sysDb.prepare('UPDATE company_ledger_sequences SET next_ledger_num = next_ledger_num + 1 WHERE company_id=? RETURNING next_ledger_num - 1 AS seq').get(companyId) as { seq: number };
+    const ledger_code = String(seqRow.seq).padStart(4, '0');
+    if (ledger_code.length !== 4) throw new Error('Ledger sequence exceeded 4 digits');
+    const unique_ledger_code = `${company_code}${ledger_code}`;
+    const codes = { company_id: companyId, company_code, ledger_code, unique_ledger_code };
+    const result = fn(codes);
+    if (!sameDb) targetDb.exec('COMMIT');
+    sysDb.exec('COMMIT');
+    return { result, codes };
+  } catch (e) {
+    if (!sameDb) { try { targetDb.exec('ROLLBACK'); } catch { /* ignore */ } }
+    try { sysDb.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw e;
+  }
+}
+
+/** Safe, idempotent migration: assigns 3-digit company_code & 4-digit/7-digit ledger codes to any legacy records. */
+export function migrateCompanyAndLedgerCodes(targetCompanyId?: number): { companiesUpdated: number; ledgersUpdated: number } {
+  let companiesUpdated = 0;
+  let ledgersUpdated = 0;
+
+  const list = targetCompanyId
+    ? ([companyRow(targetCompanyId)].filter(Boolean) as CompanyRow[])
+    : (sysDb.prepare('SELECT * FROM companies ORDER BY id').all() as unknown as CompanyRow[]);
+
+  for (const c of list) {
+    let code = c.company_code;
+    if (!code || !/^[1-9]\d{2}$/.test(code)) {
+      code = generateUniqueCompanyCode();
+      sysDb.prepare('UPDATE companies SET company_code=? WHERE id=?').run(code, c.id);
+      c.company_code = code;
+      companiesUpdated++;
+    }
+    const d = companyDb(c);
+    ensureLedgerConstraints(d);
+    const sameDb = d === sysDb;
+    sysDb.exec('BEGIN IMMEDIATE');
+    if (!sameDb) d.exec('BEGIN IMMEDIATE');
+    try {
+      const existingMaxRow = d.prepare(`
+        SELECT MAX(CAST(ledger_code AS INTEGER)) AS m
+        FROM ledgers
+        WHERE ledger_code IS NOT NULL AND ledger_code GLOB '[0-9][0-9][0-9][0-9]' AND CAST(ledger_code AS INTEGER) >= 1001
+      `).get() as { m: number | null };
+      const seqRow = sysDb.prepare('SELECT next_ledger_num FROM company_ledger_sequences WHERE company_id=?').get(c.id) as { next_ledger_num: number } | undefined;
+      let nextNum = Math.max(1001, (existingMaxRow?.m ?? 1000) + 1, Number(seqRow?.next_ledger_num ?? 1001));
+
+      const missing = d.prepare(`
+        SELECT id FROM ledgers
+        WHERE company_id IS NULL OR ledger_code IS NULL OR unique_ledger_code IS NULL
+           OR ledger_code NOT GLOB '[0-9][0-9][0-9][0-9]' OR CAST(ledger_code AS INTEGER) < 1001
+           OR unique_ledger_code != (? || ledger_code)
+        ORDER BY id
+      `).all(code) as { id: number }[];
+
+      const upd = d.prepare('UPDATE ledgers SET company_id=?, ledger_code=?, unique_ledger_code=? WHERE id=?');
+      for (const row of missing) {
+        const lCode = String(nextNum++).padStart(4, '0');
+        upd.run(c.id, lCode, `${code}${lCode}`, row.id);
+        ledgersUpdated++;
+      }
+
+      sysDb.prepare('INSERT INTO company_ledger_sequences (company_id, next_ledger_num) VALUES (?, ?) ON CONFLICT(company_id) DO UPDATE SET next_ledger_num = MAX(next_ledger_num, excluded.next_ledger_num)')
+        .run(c.id, nextNum);
+
+      if (!sameDb) d.exec('COMMIT');
+      sysDb.exec('COMMIT');
+    } catch (e) {
+      if (!sameDb) { try { d.exec('ROLLBACK'); } catch { /* ignore */ } }
+      try { sysDb.exec('ROLLBACK'); } catch { /* ignore */ }
+      throw e;
+    }
+  }
+  return { companiesUpdated, ledgersUpdated };
+}
+
 /** The database of a company, created (with account groups and system ledgers) on first use. */
 export function companyDb(c: CompanyRow): DatabaseSync {
   let d = open_.get(c.file);
   if (!d) {
     d = open(c.file);
-    initCompany(d, { name: c.station ? `${c.name}-${c.station}` : c.name, address1: c.address1, address2: c.address2, gstin: c.gstin, state: c.state, fy_start: currentFy() }, false);
+    initCompany(d, { name: c.company_code ? `${c.name}-${c.company_code}` : c.name, address1: c.address1, address2: c.address2, gstin: c.gstin, state: c.state, fy_start: currentFy() }, false);
     open_.set(c.file, d);
   }
   return d;
@@ -488,8 +751,13 @@ export function companyDb(c: CompanyRow): DatabaseSync {
 export function useCompany(id: number) {
   const c = companyRow(id);
   if (!c) throw new Error('Company not found — select it again from the company list (F1)');
+  currentCompanyId = Number(c.id);
   db = companyDb(c);
   return c;
+}
+
+export function activeCompanyId(): number {
+  return currentCompanyId;
 }
 
 export type Row = Record<string, unknown>;
@@ -512,6 +780,14 @@ export function sysLedger(name: string): number {
     if (name === SYS.IGST_OUT || name === SYS.IGST_IN) {
       const g = db.prepare("SELECT id FROM account_groups WHERE name='Duties & Taxes'").get() as { id: number } | undefined;
       if (g) {
+        if (currentCompanyId) {
+          const { result } = createLedgerAtomic(currentCompanyId, db, (codes) => {
+            const ins = db.prepare('INSERT INTO ledgers (name,group_id,is_system,company_id,ledger_code,unique_ledger_code) VALUES (?,?,1,?,?,?)')
+              .run(name, g.id, codes.company_id, codes.ledger_code, codes.unique_ledger_code);
+            return Number(ins.lastInsertRowid);
+          });
+          return result;
+        }
         const ins = db.prepare('INSERT INTO ledgers (name,group_id,is_system) VALUES (?,?,1)').run(name, g.id);
         return Number(ins.lastInsertRowid);
       }
@@ -520,3 +796,6 @@ export function sysLedger(name: string): number {
   }
   return r.id;
 }
+
+// Run idempotent code migration for any existing companies & ledgers on startup.
+migrateCompanyAndLedgerCodes();

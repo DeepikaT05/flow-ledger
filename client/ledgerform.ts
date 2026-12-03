@@ -2,8 +2,33 @@
 import { api, esc, h, toast, confirmBox, today, fmtDate, openWin } from './ui.ts';
 import { margBar, margConfirm } from './margui.ts';
 import type { Ledger } from './masters.ts';
+import { creditStatus, creditBadge } from './creditlimit.ts';
 
 interface Group { id: number; name: string; nature: string }
+const coQuery = (l?: unknown) => {
+  const cid = (l as { _crossCoId?: number } | undefined)?._crossCoId;
+  return cid ? `?company_id=${cid}` : '';
+};
+const withCrossCo = <T extends object>(l: T, src?: unknown): T => {
+  const cid = (src as { _crossCoId?: number } | undefined)?._crossCoId;
+  if (cid) (l as { _crossCoId?: number })._crossCoId = cid;
+  return l;
+};
+
+// Drop-down lists exactly as in MARG ERP 9+ Ledger Master.
+// (MARG really lists both "Allow All" and "Alow All" in the Narco/Sch-H list.)
+const NARCO_OPTS = ['Allow All', 'Ban Both', 'Ban Narco', 'Ban Sch-H1', 'Ban Sch-H', 'Alow All'];
+const GST_HEAD_OPTS = ['Local', 'Central', 'Ask Local', 'Ask Central'];
+const CATEGORY_OPTS = ['RETAILERS', 'STOCKIST', 'DISTRIBUTORS', 'OTHERS'];
+const LEDGER_TYPE_OPTS = ['REGISTERED', 'COMPOSITION', 'UNREGISTERED', 'SEZ', 'RCM COMPULSORY', 'GST REVERSAL', 'RELATED', 'UIN HOLDER', 'PROHIBITED'];
+const normNarco = (x?: string) => (x && NARCO_OPTS.includes(x) ? x : x === 'Prohibited' ? 'Ban Both' : 'Alow All');
+const normCategory = (x?: string) => {
+  const u = (x || '').toUpperCase();
+  if (CATEGORY_OPTS.includes(u)) return u;
+  if (u === 'RETAILER') return 'RETAILERS';
+  if (u === 'DISTRIBUTOR') return 'DISTRIBUTORS';
+  return 'OTHERS';
+};
 
 /** UNDER GROUP popup: floating window to pick account group, identical to screenshot */
 export function pickUnderGroup(groups: Group[], currentId?: number): Promise<Group | null> {
@@ -278,6 +303,89 @@ export function pickSalesmanPopup(currentId?: number | string, currentName?: str
   });
 }
 
+/** SELECT STATION popup (same look as UNDER M.R.): stations = distinct cities used by ledgers,
+ *  F2 / typing a new name + Enter adds a new station. Resolves '' if cancelled with nothing chosen. */
+export function pickStationPopup(current = ''): Promise<string | null> {
+  return new Promise(async (resolve) => {
+    let stations: string[] = [];
+    try {
+      const all = await api<{ city?: string }[]>('/ledgers');
+      stations = [...new Set(all.map((l) => (l.city || '').trim().toUpperCase()).filter(Boolean))];
+    } catch { stations = []; }
+    stations.sort((a, b) => a.localeCompare(b));
+    let filter = '';
+    const filtered = () => filter.trim() ? stations.filter((s) => s.includes(filter.trim().toUpperCase())) : stations;
+    let selIdx = Math.max(0, stations.indexOf(current.trim().toUpperCase()));
+
+    const p = openWin('SELECT STATION', 'mid', '');
+    p.el.classList.add('marg', 'marg-undergroup');
+    p.setFoot('<span class="help-badge">HELP</span><span><b>F2</b>-New Station</span><span><b>Enter</b>-Select</span><span><b>?</b>-Search</span><span><b>Esc</b>-Exit</span>');
+    const container = h('div', { class: 'ug-container' });
+    p.body.innerHTML = '';
+    p.body.append(margBar('SELECT STATION'));
+    p.body.append(container);
+
+    let done = false;
+    const finish = (val: string | null) => { if (done) return; done = true; p.close(); resolve(val); };
+    const addNew = (preset = '') => {
+      const name = (preset || prompt('Enter New Station Name:') || '').trim().toUpperCase();
+      if (!name) return;
+      finish(name);
+    };
+    const choose = () => {
+      const rows = filtered();
+      if (rows[selIdx]) finish(rows[selIdx]);
+      else if (filter.trim()) addNew(filter);
+    };
+
+    const draw = () => {
+      const rows = filtered();
+      if (selIdx >= rows.length) selIdx = Math.max(0, rows.length - 1);
+      container.innerHTML = `
+        <div class="ug-list">
+          ${rows.length === 0 ? `<div style="padding:16px;color:#888;text-align:center">No Station Found. Press <b>Enter</b> to add "${esc(filter.toUpperCase())}" or <b>F2</b> for New.</div>` : rows.map((s, i) => `
+            <div class="ug-item${i === selIdx ? ' sel' : ''}" data-idx="${i}">${esc(s)}</div>`).join('')}
+        </div>
+        <div class="ug-find-row" style="justify-content:space-between">
+          <div style="display:flex;align-items:center;gap:8px">
+            <span class="ug-find-lbl">Find ?</span>
+            <span class="ug-bracket">[</span>
+            <input class="ug-find-input" value="${esc(filter)}" autocomplete="off" spellcheck="false">
+            <span class="ug-bracket">]</span>
+          </div>
+          <button type="button" class="ug-new-btn" style="background:#1e4a2c;color:#fff;border:1px solid #fff;padding:2px 10px;cursor:pointer;font-family:inherit;font-weight:bold;font-size:14px">+ F2 New</button>
+        </div>`;
+      container.querySelector('.ug-item.sel')?.scrollIntoView({ block: 'nearest' });
+      const inp = container.querySelector('.ug-find-input') as HTMLInputElement | null;
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+        inp.addEventListener('input', () => { filter = inp.value; selIdx = 0; draw(); });
+      }
+      container.querySelector('.ug-new-btn')?.addEventListener('click', () => addNew());
+      container.querySelectorAll<HTMLElement>('.ug-item').forEach((el) => {
+        el.addEventListener('click', () => { selIdx = Number(el.dataset.idx); draw(); });
+        el.addEventListener('dblclick', () => { selIdx = Number(el.dataset.idx); choose(); });
+      });
+    };
+
+    p.onKey = (_e, k) => {
+      const rows = filtered();
+      if (k === 'Escape') { finish(null); return true; }
+      if (k === 'Enter') { choose(); return true; }
+      if (k === 'F2') { addNew(); return true; }
+      if (k === 'ArrowDown') { if (selIdx < rows.length - 1) { selIdx++; draw(); } return true; }
+      if (k === 'ArrowUp') { if (selIdx > 0) { selIdx--; draw(); } return true; }
+      if (k === 'PageDown') { selIdx = Math.min(rows.length - 1, selIdx + 8); draw(); return true; }
+      if (k === 'PageUp') { selIdx = Math.max(0, selIdx - 8); draw(); return true; }
+      if (k === 'Home') { selIdx = 0; draw(); return true; }
+      if (k === 'End') { selIdx = Math.max(0, rows.length - 1); draw(); return true; }
+      return false;
+    };
+    draw();
+  });
+}
+
 /** Options shown right after saving a ledger (Screenshot 1) */
 const POST_SAVE_OPTIONS = [
   { key: 'A', label: 'A  LEDGER DETAIL' },
@@ -427,7 +535,13 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
   return new Promise(async (resolve) => {
     let cur = existing;
     let groups: Group[] = [];
-    try { groups = await api<Group[]>('/groups'); } catch { /* ignore */ }
+    let nextCodes = { company_code: '', next_ledger_code: '1001', next_unique_ledger_code: '' };
+    try {
+      [groups, nextCodes] = await Promise.all([
+        api<Group[]>('/groups'),
+        api<{ company_code: string; next_ledger_code: string; next_unique_ledger_code: string }>('/ledgers/next-code').catch(() => nextCodes),
+      ]);
+    } catch { /* ignore */ }
 
     let det: Record<string, string> = {};
     try { det = JSON.parse(cur.details || '{}'); } catch { /* ignore */ }
@@ -436,6 +550,7 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
 
     const v: Record<string, string> = {
       name: cur.name ?? '',
+      account_no: cur.account_no ?? det.account_no ?? '',
       station_on: det.station_on ?? 'Yes',
       city: cur.city ?? '',
       group_id: String(cur.group_id ?? 1),
@@ -461,10 +576,10 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
       phone_res: det.phone_res ?? '',
       fax: det.fax ?? '',
       freez_upto: det.freez_upto ?? '',
-      narco_billing: det.narco_billing ?? 'Alow All',
+      narco_billing: normNarco(det.narco_billing),
       dl_no: det.dl_no ?? '',
       dl_exp: det.dl_exp ?? '',
-      gst_heading: det.gst_heading ?? 'Local',
+      gst_heading: GST_HEAD_OPTS.includes(det.gst_heading) ? det.gst_heading : 'Local',
       gstin: cur.gstin ?? det.gstin ?? '',
       gst_dt: det.gst_dt ?? '',
       vat_heading: det.vat_heading ?? '',
@@ -490,13 +605,13 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
       del_man_on: det.del_man_on ?? 'Yes',
       area_on: det.area_on ?? 'Yes',
       route_on: det.route_on ?? 'Yes',
-      ledger_category: det.ledger_category ?? 'OTHERS',
+      ledger_category: normCategory(det.ledger_category),
       color: det.color ?? 'NORMAL',
       state_on: det.state_on ?? 'Yes',
       state: cur.state || det.state || '22-CHHATTISGARH',
       country_on: det.country_on ?? 'Yes',
       country: det.country ?? 'INDIA',
-      ledger_type: cur.gstin ? (det.ledger_type ?? 'REGISTERED') : 'UNREGISTERED',
+      ledger_type: cur.gstin ? (det.ledger_type ?? 'REGISTERED') : (det.ledger_type && det.ledger_type !== 'REGISTERED' ? det.ledger_type : 'UNREGISTERED'),
       hide: det.hide ?? 'No',
     };
 
@@ -533,12 +648,29 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
         <div class="lf-screen">
           <div class="lf-main">
             <div class="lf-row">
+              <span class="lf-l">Ledger Code</span><span class="lf-c">:</span>
+              <span class="lf-v" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <input class="lf-txt" value="${esc(cur.company_code || '—')}" readonly tabindex="-1" style="width:72px;font-weight:bold;background:#f1f5f9;color:#0f766e;" title="Company Code (3-digit)">
+                <span class="lf-sub">Ledger ID:</span>
+                <input class="lf-txt" value="${esc(cur.ledger_code || '—')}" readonly tabindex="-1" style="width:82px;font-weight:bold;background:#f1f5f9;color:#1e3a8a;" title="Ledger ID (4-digit)">
+                <span class="lf-sub">Unique Code:</span>
+                <input class="lf-txt" value="${esc(cur.unique_ledger_code || '—')}" readonly tabindex="-1" style="width:120px;font-weight:bold;background:#ecfdf5;color:#166534;border-color:#86efac;" title="Combined Unique Ledger Code (7-digit)">
+                <span class="lf-sub">Status:</span>
+                <span style="padding:2px 8px;border-radius:3px;font-size:12px;font-weight:bold;background:${cur.approval_status === 'Active' ? '#dcfce7;color:#166534' : cur.approval_status === 'Pending Approval' ? '#fef9c3;color:#854d0e' : (cur.approval_status === 'Inactive' || cur.approval_status === 'Blocked') ? '#fee2e2;color:#991b1b' : '#ffedd5;color:#9a3412'};">${esc(cur.approval_status || 'Active')}</span>
+              </span>
+            </div>
+            ${cur.approval_remarks ? `<div class="lf-row"><span class="lf-l">Remarks</span><span class="lf-c">:</span><span class="lf-v" style="color:#9a3412;font-weight:bold;">${esc(cur.approval_remarks)}${cur.approval_status === 'Changes Requested' ? ' (Saving will resubmit for approval)' : ''}</span></div>` : ''}
+            <div class="lf-row">
               <span class="lf-l">Ledger Name</span><span class="lf-c">:</span>
               <span class="lf-v">${txt('name', '560px', true)}</span>
             </div>
             <div class="lf-row">
+              <span class="lf-l">Account No.</span><span class="lf-c">:</span>
+              <span class="lf-v">${txt('account_no', '260px', true)}</span>
+            </div>
+            <div class="lf-row">
               <span class="lf-l">Station</span><span class="lf-c">:</span>
-              <span class="lf-v">${sel('station_on', ['Yes', 'No'], '65px')} ${txt('city', '470px', true)}</span>
+              <span class="lf-v">${sel('station_on', ['Yes', 'No'], '65px')}<button type="button" class="lf-st-btn" data-k="city" tabindex="0"${dis} style="${v.station_on === 'No' ? 'display:none;' : ''}">${esc(v.city || (editMode ? '<Select Station>' : ''))}</button></span>
             </div>
             <div class="lf-row">
               <span class="lf-l">Account Group</span><span class="lf-c">:</span>
@@ -631,7 +763,7 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
               </div>
               <div class="lf-right">
                 <span class="lf-sub">Narco/Sch-H Item Billing</span>
-                ${sel('narco_billing', ['Alow All', 'Prohibited', 'Prompt'], '100px')}
+                ${sel('narco_billing', NARCO_OPTS, '130px')}
               </div>
             </div>
             <div class="lf-row split">
@@ -646,7 +778,7 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
             </div>
             <div class="lf-row split">
               <div class="lf-left">
-                <span class="lf-l">GST  Heading ${sel('gst_heading', ['Local', 'Central', 'Import'], '75px')}</span><span class="lf-c">:</span>
+                <span class="lf-l">GST  Heading ${sel('gst_heading', GST_HEAD_OPTS, '100px')}</span><span class="lf-c">:</span>
                 <span class="lf-blue">GSTIN &nbsp;&nbsp;&nbsp;&nbsp; No.:</span>
                 <span class="lf-v">${txt('gstin', '170px', true)}</span>
               </div>
@@ -745,7 +877,7 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
             <div class="lf-row split">
               <div class="lf-left">
                 <span class="lf-l">Ledger Category</span><span class="lf-c">:</span>
-                <span class="lf-v">${sel('ledger_category', ['OTHERS', 'RETAILER', 'DISTRIBUTOR', 'STOCKIST', 'HOSPITAL'], '135px')}</span>
+                <span class="lf-v">${sel('ledger_category', CATEGORY_OPTS, '140px')}</span>
               </div>
               <div class="lf-right" style="min-width:280px">
                 <span class="lf-sub">Color &nbsp;&nbsp;&nbsp;:</span>
@@ -765,7 +897,7 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
             <div class="lf-row split">
               <div class="lf-left">
                 <span class="lf-l">Ledger Type</span><span class="lf-c">:</span>
-                <span class="lf-v">${sel('ledger_type', ['REGISTERED', 'UNREGISTERED', 'COMPOSITION'], '135px')}</span>
+                <span class="lf-v">${sel('ledger_type', LEDGER_TYPE_OPTS, '165px')}</span>
               </div>
               <div class="lf-right" style="min-width:280px">
                 <span class="lf-sub">Hide &nbsp;&nbsp;&nbsp;&nbsp;:</span>
@@ -782,7 +914,7 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
           </div>
           <div class="lf-status">
             <div class="cs-head">
-              <div class="cs-bar">&#10004; CUSTOMER STATUS</div>
+              <div class="cs-bar">&#10004; CUSTOMER STATUS${creditBadge(creditStatus(cur))}</div>
               <div class="cs-name">${esc(v.name.toUpperCase() || 'SUSPENSE A/C')}</div>
               <div class="cs-row"><span>Phone &nbsp;:</span> <span class="cs-phone">${esc(v.phone_off1 || '')}</span></div>
               <div class="cs-row"><span>Mobile :</span> <span class="cs-mobile">${esc(v.mobile || '')}</span></div>
@@ -793,7 +925,7 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
                 <span>DESC.</span><span class="n">LIMIT</span><span class="n">PRIMARY</span><span class="n">BALANCE</span>
               </div>
               <div class="cs-tr">
-                <span>Amount :</span><span class="n cs-lim-amt">${esc(String(v.credit_limit || cur.credit_limit || 0))}</span><span class="n">0</span><span class="n">${esc(String(cur.balance || 0))}</span>
+                <span>Amount :</span><span class="n cs-lim-amt cl-${creditStatus(cur).level}">${esc(String(v.credit_limit || cur.credit_limit || 0))}</span><span class="n">0</span><span class="n">${esc(String(cur.balance || 0))}</span>
               </div>
               <div class="cs-tr">
                 <span>Bills &nbsp;:</span><span class="n cs-lim-bills">${esc(v.credit_limit_bills || det.credit_limit_bills || '0')}</span><span class="n">0</span><span class="n">0</span>
@@ -883,6 +1015,16 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
 
         grpBtn?.addEventListener('click', () => { pickGrpModAction(); });
         mrBtn?.addEventListener('click', () => { pickMRModAction(); });
+        const stBtn = w.body.querySelector('.lf-st-btn') as HTMLButtonElement | null;
+        const stSelect = w.body.querySelector('[data-k="station_on"]') as HTMLSelectElement | null;
+        stBtn?.addEventListener('click', async () => {
+          const st = await pickStationPopup(v.city);
+          if (st) { v.city = st; stBtn.textContent = st; }
+        });
+        stSelect?.addEventListener('change', () => {
+          v.station_on = stSelect.value;
+          if (stBtn) stBtn.style.display = stSelect.value === 'No' ? 'none' : '';
+        });
         mrSelect?.addEventListener('change', () => {
           if (mrSelect.value === 'No') {
             v.mr_on = 'No';
@@ -903,10 +1045,11 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
       if (!(await confirmBox('Save Changes ?'))) return;
 
       const out: Record<string, string> = {};
-      for (const el of w.body.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-k]:not(.lf-grp-btn):not(.lf-mr-btn)')) {
+      for (const el of w.body.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-k]:not(.lf-grp-btn):not(.lf-mr-btn):not(.lf-st-btn)')) {
         out[el.dataset.k!] = el.value.trim();
       }
       out.group_id = v.group_id;
+      out.city = v.city || '';
       out.mr_on = v.mr_on;
       out.mr_name = v.mr_name || '';
       out.mr_id = v.mr_id || '';
@@ -925,6 +1068,7 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
         opening: Number(out.opening) || 0,
         opening_type: out.opening_type === 'Cr' ? 'Cr' : 'Dr',
         credit_limit: Number(out.credit_limit !== undefined ? out.credit_limit : cur.credit_limit) || 0,
+        account_no: out.account_no ?? '',
       };
 
       const details: Record<string, string> = {
@@ -939,9 +1083,10 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
       body.details = details;
 
       try {
-        await api(`/ledgers/${cur.id}`, { method: 'PUT', body });
+        const q = coQuery(cur);
+        await api(`/ledgers/${cur.id}${q}`, { method: 'PUT', body });
         toast('Ledger updated');
-        cur = await api<Ledger>(`/ledgers/${cur.id}`);
+        cur = withCrossCo(await api<Ledger>(`/ledgers/${cur.id}${q}`), cur);
         editMode = false;
         focusedBtn = 0;
         render();
@@ -950,7 +1095,7 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
       }
     };
 
-    w.onKey = (_e, k) => {
+    w.onKey = (e, k) => {
       const t = document.activeElement as HTMLElement;
       if (!editMode) {
         if (k === 'Escape' || k === 'X' || k === 'x') { w.close(); resolve(cur); return true; }
@@ -987,7 +1132,10 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
         return false;
       }
 
-      if (k === 'Ctrl+W') { saveChanges(); return true; }
+      if (k === 'Ctrl+W' || k === 'Ctrl+S' || (e.ctrlKey && (e.key === 's' || e.key === 'S' || e.key === 'w' || e.key === 'W'))) {
+        saveChanges();
+        return true;
+      }
       if (k === 'Escape') {
         confirmBox('Exit Modify ?', false).then((y) => {
           if (y) { editMode = false; render(); }
@@ -999,6 +1147,22 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
       const grpBtn = w.body.querySelector('.lf-grp-btn') as HTMLElement | null;
       const mrBtn = w.body.querySelector('.lf-mr-btn') as HTMLButtonElement | null;
       const mrSelect = w.body.querySelector('[data-k="mr_on"]') as HTMLSelectElement | null;
+      const visibleInputs = [...w.body.querySelectorAll('input:not([readonly]):not([disabled]), select:not([disabled]), .lf-grp-btn, .lf-mr-btn, .lf-st-btn')]
+        .filter((el) => {
+          const hEl = el as HTMLElement;
+          return hEl.style.display !== 'none' && hEl.offsetParent !== null;
+        }) as HTMLElement[];
+
+      const focusNextAfter = (el: HTMLElement | null) => {
+        const idx = el ? visibleInputs.indexOf(el) : -1;
+        if (idx >= 0 && idx < visibleInputs.length - 1) {
+          const n = visibleInputs[idx + 1];
+          n.focus();
+          if (n instanceof HTMLInputElement) n.select();
+        } else if (el) {
+          el.focus();
+        }
+      };
 
       const pickMRModAction = async () => {
         const chosen = await pickSalesmanPopup(v.mr_id, v.mr_name);
@@ -1011,6 +1175,9 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
             mrBtn.textContent = chosen.name;
             mrBtn.style.display = '';
           }
+          focusNextAfter(mrBtn || mrSelect);
+        } else {
+          (mrBtn && mrBtn.style.display !== 'none' ? mrBtn : mrSelect)?.focus();
         }
       };
 
@@ -1018,11 +1185,22 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
         pickMRModAction();
         return true;
       }
+      const stBtnK = w.body.querySelector('.lf-st-btn') as HTMLButtonElement | null;
+      if (t === stBtnK && (k === 'Enter' || k === 'Space')) {
+        pickStationPopup(v.city).then((st) => {
+          if (st) { v.city = st; stBtnK.textContent = st; focusNextAfter(stBtnK); }
+          else stBtnK.focus();
+        });
+        return true;
+      }
       if (t === grpBtn && (k === 'Enter' || k === 'Space')) {
         pickUnderGroup(groups, Number(v.group_id)).then((g) => {
           if (g) {
             v.group_id = String(g.id);
             if (grpBtn) grpBtn.textContent = g.name.toUpperCase();
+            focusNextAfter(grpBtn);
+          } else {
+            grpBtn?.focus();
           }
         });
         return true;
@@ -1032,8 +1210,11 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
         return true;
       }
 
-      const visibleInputs = [...w.body.querySelectorAll('input:not([readonly]), select, .lf-grp-btn, .lf-mr-btn')]
-        .filter((el) => (el as HTMLElement).style.display !== 'none') as HTMLElement[];
+      if (t?.classList?.contains('ml-btn') && (k === 'Enter' || k === 'Space')) {
+        t.click();
+        return true;
+      }
+
       const i = visibleInputs.indexOf(t);
       if (i >= 0) {
         const isSel = t.tagName === 'SELECT';
@@ -1053,6 +1234,12 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
           if (n instanceof HTMLInputElement) n.select();
           return true;
         }
+      } else if (k === 'Enter' && visibleInputs.length) {
+        // If focus landed on a readonly input or body while in editMode, jump to first editable input
+        const first = visibleInputs[0];
+        first.focus();
+        if (first instanceof HTMLInputElement) first.select();
+        return true;
       }
       return false;
     };
@@ -1066,7 +1253,13 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
   return new Promise(async (resolve) => {
     const cur = existing;
     let groups: Group[] = [];
-    try { groups = await api<Group[]>('/groups'); } catch { /* ignore */ }
+    let nextCodes = { company_code: '', next_ledger_code: '1001', next_unique_ledger_code: '' };
+    try {
+      [groups, nextCodes] = await Promise.all([
+        api<Group[]>('/groups'),
+        api<{ company_code: string; next_ledger_code: string; next_unique_ledger_code: string }>('/ledgers/next-code').catch(() => nextCodes),
+      ]);
+    } catch { /* ignore */ }
 
     let det: Record<string, string> = {};
     try { det = JSON.parse(cur.details || '{}'); } catch { /* ignore */ }
@@ -1075,6 +1268,7 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
 
     const v: Record<string, string> = {
       name: cur.name ?? '',
+      account_no: cur.account_no ?? det.account_no ?? '',
       station_on: det.station_on ?? 'Yes',
       city: cur.city ?? '',
       group_id: String(cur.group_id ?? 1),
@@ -1097,10 +1291,10 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
       phone_res: det.phone_res ?? '',
       fax: det.fax ?? '',
       freez_upto: det.freez_upto ?? '',
-      narco_billing: det.narco_billing ?? 'Alow All',
+      narco_billing: normNarco(det.narco_billing),
       dl_no: det.dl_no ?? '',
       dl_exp: det.dl_exp ?? '',
-      gst_heading: det.gst_heading ?? 'Local',
+      gst_heading: GST_HEAD_OPTS.includes(det.gst_heading) ? det.gst_heading : 'Local',
       gstin: cur.gstin ?? det.gstin ?? '',
       gst_dt: det.gst_dt ?? '',
       vat_heading: det.vat_heading ?? '',
@@ -1126,13 +1320,13 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
       del_man_on: det.del_man_on ?? 'Yes',
       area_on: det.area_on ?? 'Yes',
       route_on: det.route_on ?? 'Yes',
-      ledger_category: det.ledger_category ?? 'OTHERS',
+      ledger_category: normCategory(det.ledger_category),
       color: det.color ?? 'NORMAL',
       state_on: det.state_on ?? 'Yes',
       state: cur.state || det.state || '22-CHHATTISGARH',
       country_on: det.country_on ?? 'Yes',
       country: det.country ?? 'INDIA',
-      ledger_type: cur.gstin ? (det.ledger_type ?? 'REGISTERED') : 'UNREGISTERED',
+      ledger_type: cur.gstin ? (det.ledger_type ?? 'REGISTERED') : (det.ledger_type && det.ledger_type !== 'REGISTERED' ? det.ledger_type : 'UNREGISTERED'),
       hide: det.hide ?? 'No',
     };
 
@@ -1169,8 +1363,25 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
         <div class="lf-screen">
           <div class="lf-main">
             <div class="lf-row">
+              <span class="lf-l">Ledger Code</span><span class="lf-c">:</span>
+              <span class="lf-v" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <input class="lf-txt" value="${esc(cur.company_code || '—')}" readonly tabindex="-1" style="width:72px;font-weight:bold;background:#f1f5f9;color:#0f766e;" title="Company Code (3-digit)">
+                <span class="lf-sub">Ledger ID:</span>
+                <input class="lf-txt" value="${esc(cur.ledger_code || '—')}" readonly tabindex="-1" style="width:82px;font-weight:bold;background:#f1f5f9;color:#1e3a8a;" title="Ledger ID (4-digit)">
+                <span class="lf-sub">Unique Code:</span>
+                <input class="lf-txt" value="${esc(cur.unique_ledger_code || '—')}" readonly tabindex="-1" style="width:120px;font-weight:bold;background:#ecfdf5;color:#166534;border-color:#86efac;" title="Combined Unique Ledger Code (7-digit)">
+                <span class="lf-sub">Status:</span>
+                <span style="padding:2px 8px;border-radius:3px;font-size:12px;font-weight:bold;background:${cur.approval_status === 'Active' ? '#dcfce7;color:#166534' : cur.approval_status === 'Pending Approval' ? '#fef9c3;color:#854d0e' : (cur.approval_status === 'Inactive' || cur.approval_status === 'Blocked') ? '#fee2e2;color:#991b1b' : '#ffedd5;color:#9a3412'};">${esc(cur.approval_status || 'Active')}</span>
+              </span>
+            </div>
+            ${cur.approval_remarks ? `<div class="lf-row"><span class="lf-l">Remarks</span><span class="lf-c">:</span><span class="lf-v" style="color:#9a3412;font-weight:bold;">${esc(cur.approval_remarks)}${cur.approval_status === 'Changes Requested' ? ' (Saving will resubmit for approval)' : ''}</span></div>` : ''}
+            <div class="lf-row">
               <span class="lf-l">Ledger Name</span><span class="lf-c">:</span>
               <span class="lf-v">${txt('name', '560px', true)}</span>
+            </div>
+            <div class="lf-row">
+              <span class="lf-l">Account No.</span><span class="lf-c">:</span>
+              <span class="lf-v">${txt('account_no', '260px', true)}</span>
             </div>
             <div class="lf-row">
               <span class="lf-l">Station</span><span class="lf-c">:</span>
@@ -1255,7 +1466,7 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
               </div>
               <div class="lf-right">
                 <span class="lf-sub">Narco/Sch-H Item Billing</span>
-                ${sel('narco_billing', ['Alow All', 'Prohibited', 'Prompt'], '100px')}
+                ${sel('narco_billing', NARCO_OPTS, '130px')}
               </div>
             </div>
             <div class="lf-row split">
@@ -1270,7 +1481,7 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
             </div>
             <div class="lf-row split">
               <div class="lf-left">
-                <span class="lf-l">GST  Heading ${sel('gst_heading', ['Local', 'Central', 'Import'], '75px')}</span><span class="lf-c">:</span>
+                <span class="lf-l">GST  Heading ${sel('gst_heading', GST_HEAD_OPTS, '100px')}</span><span class="lf-c">:</span>
                 <span class="lf-blue">GSTIN &nbsp;&nbsp;&nbsp;&nbsp; No.:</span>
                 <span class="lf-v">${txt('gstin', '170px', true)}</span>
               </div>
@@ -1369,7 +1580,7 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
             <div class="lf-row split">
               <div class="lf-left">
                 <span class="lf-l">Ledger Category</span><span class="lf-c">:</span>
-                <span class="lf-v">${sel('ledger_category', ['OTHERS', 'RETAILER', 'DISTRIBUTOR', 'STOCKIST', 'HOSPITAL'], '135px')}</span>
+                <span class="lf-v">${sel('ledger_category', CATEGORY_OPTS, '140px')}</span>
               </div>
               <div class="lf-right" style="min-width:280px">
                 <span class="lf-sub">Color &nbsp;&nbsp;&nbsp;:</span>
@@ -1389,7 +1600,7 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
             <div class="lf-row split">
               <div class="lf-left">
                 <span class="lf-l">Ledger Type</span><span class="lf-c">:</span>
-                <span class="lf-v">${sel('ledger_type', ['REGISTERED', 'UNREGISTERED', 'COMPOSITION'], '135px')}</span>
+                <span class="lf-v">${sel('ledger_type', LEDGER_TYPE_OPTS, '165px')}</span>
               </div>
               <div class="lf-right" style="min-width:280px">
                 <span class="lf-sub">Hide &nbsp;&nbsp;&nbsp;&nbsp;:</span>
@@ -1399,7 +1610,7 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
           </div>
           <div class="lf-status">
             <div class="cs-head">
-              <div class="cs-bar">&#10004; CUSTOMER STATUS</div>
+              <div class="cs-bar">&#10004; CUSTOMER STATUS${creditBadge(creditStatus(cur))}</div>
               <div class="cs-name">${esc(v.name.toUpperCase() || 'SUSPENSE A/C')}</div>
               <div class="cs-row"><span>Phone &nbsp;:</span> <span class="cs-phone">${esc(v.phone_off1 || '')}</span></div>
               <div class="cs-row"><span>Mobile :</span> <span class="cs-mobile">${esc(v.mobile || '')}</span></div>
@@ -1458,7 +1669,7 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
       const ok = await confirmBox(`Delete Ledger "${cur.name}" ?`, false);
       if (!ok) return;
       try {
-        await api(`/ledgers/${cur.id}`, { method: 'DELETE' });
+        await api(`/ledgers/${cur.id}${coQuery(cur)}`, { method: 'DELETE' });
         toast('Ledger deleted successfully');
         w.close();
         resolve(true);
@@ -1501,13 +1712,20 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
 
     // If modifying existing ledger, open the review/modify screen (Screenshot 2) directly
     if (!isNew && existing?.id) {
-      const l = await api<Ledger>(`/ledgers/${existing.id}`);
+      const q = coQuery(existing);
+      const l = withCrossCo(await api<Ledger>(`/ledgers/${existing.id}${q}`), existing);
       resolve(await modifyLedgerScreen(l));
       return;
     }
 
     let groups: Group[] = [];
-    try { groups = await api<Group[]>('/groups'); } catch { /* ignore */ }
+    let nextCodes = { company_code: '', next_ledger_code: '1001', next_unique_ledger_code: '' };
+    try {
+      [groups, nextCodes] = await Promise.all([
+        api<Group[]>('/groups'),
+        api<{ company_code: string; next_ledger_code: string; next_unique_ledger_code: string }>('/ledgers/next-code').catch(() => nextCodes),
+      ]);
+    } catch { /* ignore */ }
 
     let det: Record<string, string> = {};
     try { det = JSON.parse(existing?.details || '{}'); } catch { /* start empty */ }
@@ -1518,6 +1736,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
 
     const v: Record<string, string> = {
       name: existing?.name ?? '',
+      account_no: existing?.account_no ?? det.account_no ?? '',
       station_on: det.station_on ?? 'Yes',
       city: existing?.city ?? '',
       group_id: initGroupId,
@@ -1540,10 +1759,10 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
       phone_res: det.phone_res ?? '',
       fax: det.fax ?? '',
       freez_upto: det.freez_upto ?? '',
-      narco_billing: det.narco_billing ?? 'Alow All',
+      narco_billing: normNarco(det.narco_billing),
       dl_no: det.dl_no ?? '',
       dl_exp: det.dl_exp ?? '',
-      gst_heading: det.gst_heading ?? 'Local',
+      gst_heading: GST_HEAD_OPTS.includes(det.gst_heading) ? det.gst_heading : 'Local',
       gstin: existing?.gstin ?? det.gstin ?? '',
       gst_dt: det.gst_dt ?? '',
       vat_heading: det.vat_heading ?? '',
@@ -1569,7 +1788,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
       del_man_on: det.del_man_on ?? 'Yes',
       area_on: det.area_on ?? 'Yes',
       route_on: det.route_on ?? 'Yes',
-      ledger_category: det.ledger_category ?? 'OTHERS',
+      ledger_category: normCategory(det.ledger_category),
       color: det.color ?? 'NORMAL',
       state_on: det.state_on ?? 'Yes',
       state: existing?.state || det.state || '22-CHHATTISGARH',
@@ -1602,12 +1821,28 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
     screen.innerHTML = `
       <div class="lf-main">
         <div class="lf-row">
+          <span class="lf-l">Ledger Code</span><span class="lf-c">:</span>
+          <span class="lf-v" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <input class="lf-txt" value="${esc(nextCodes.company_code || '—')}" readonly tabindex="-1" style="width:72px;font-weight:bold;background:#f1f5f9;color:#0f766e;" title="Company Code (3-digit)">
+            <span class="lf-sub">Ledger ID:</span>
+            <input class="lf-txt" value="${esc(nextCodes.next_ledger_code || '1001')}" readonly tabindex="-1" style="width:82px;font-weight:bold;background:#f1f5f9;color:#1e3a8a;" title="Next Ledger ID (4-digit)">
+            <span class="lf-sub">Unique Code:</span>
+            <input class="lf-txt" value="${esc(nextCodes.next_unique_ledger_code || 'Auto')}" readonly tabindex="-1" style="width:120px;font-weight:bold;background:#ecfdf5;color:#166534;border-color:#86efac;" title="Combined Unique Ledger Code (7-digit)">
+            <span class="lf-sub">Status:</span>
+            <span style="padding:2px 8px;border-radius:3px;font-size:12px;font-weight:bold;background:#fef9c3;color:#854d0e;">Pending Approval</span>
+          </span>
+        </div>
+        <div class="lf-row">
           <span class="lf-l">Ledger Name</span><span class="lf-c">:</span>
           <span class="lf-v">${txt('name', '560px', true)}</span>
         </div>
         <div class="lf-row">
+          <span class="lf-l">Account No.</span><span class="lf-c">:</span>
+          <span class="lf-v">${txt('account_no', '260px', true)}</span>
+        </div>
+        <div class="lf-row">
           <span class="lf-l">Station</span><span class="lf-c">:</span>
-          <span class="lf-v">${sel('station_on', ['Yes', 'No'], '65px')} ${txt('city', '470px', true)}</span>
+          <span class="lf-v">${sel('station_on', ['Yes', 'No'], '65px')}<button type="button" class="lf-st-btn" data-k="city" tabindex="0" style="${v.station_on === 'No' ? 'display:none;' : ''}">${esc(v.city || '<Select Station>')}</button></span>
         </div>
         <div class="lf-row">
           <span class="lf-l">Account Group</span><span class="lf-c">:</span>
@@ -1700,7 +1935,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
           </div>
           <div class="lf-right">
             <span class="lf-sub">Narco/Sch-H Item Billing</span>
-            ${sel('narco_billing', ['Alow All', 'Prohibited', 'Prompt'], '100px')}
+            ${sel('narco_billing', NARCO_OPTS, '130px')}
           </div>
         </div>
         <div class="lf-row split">
@@ -1715,7 +1950,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
         </div>
         <div class="lf-row split">
           <div class="lf-left">
-            <span class="lf-l">GST  Heading ${sel('gst_heading', ['Local', 'Central', 'Import'], '75px')}</span><span class="lf-c">:</span>
+            <span class="lf-l">GST  Heading ${sel('gst_heading', GST_HEAD_OPTS, '100px')}</span><span class="lf-c">:</span>
             <span class="lf-blue">GSTIN &nbsp;&nbsp;&nbsp;&nbsp; No.:</span>
             <span class="lf-v">${txt('gstin', '170px', true)}</span>
           </div>
@@ -1814,7 +2049,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
         <div class="lf-row split">
           <div class="lf-left">
             <span class="lf-l">Ledger Category</span><span class="lf-c">:</span>
-            <span class="lf-v">${sel('ledger_category', ['OTHERS', 'RETAILER', 'DISTRIBUTOR', 'STOCKIST', 'HOSPITAL'], '135px')}</span>
+            <span class="lf-v">${sel('ledger_category', CATEGORY_OPTS, '140px')}</span>
           </div>
           <div class="lf-right" style="min-width:280px">
             <span class="lf-sub">Color &nbsp;&nbsp;&nbsp;:</span>
@@ -1834,7 +2069,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
         <div class="lf-row split">
           <div class="lf-left">
             <span class="lf-l">Ledger Type</span><span class="lf-c">:</span>
-            <span class="lf-v">${sel('ledger_type', ['REGISTERED', 'UNREGISTERED', 'COMPOSITION'], '135px')}</span>
+            <span class="lf-v">${sel('ledger_type', LEDGER_TYPE_OPTS, '165px')}</span>
           </div>
           <div class="lf-right" style="min-width:280px">
             <span class="lf-sub">Hide &nbsp;&nbsp;&nbsp;&nbsp;:</span>
@@ -1859,7 +2094,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
             <span>DESC.</span><span class="n">LIMIT</span><span class="n">PRIMARY</span><span class="n">BALANCE</span>
           </div>
           <div class="cs-tr">
-            <span>Amount :</span><span class="n cs-lim-amt">${esc(String(v.credit_limit || existing?.credit_limit || 0))}</span><span class="n">0</span><span class="n">${esc(String(existing?.balance || 0))}</span>
+            <span>Amount :</span><span class="n cs-lim-amt${existing ? ` cl-${creditStatus(existing as Ledger).level}` : ''}">${esc(String(v.credit_limit || existing?.credit_limit || 0))}</span><span class="n">0</span><span class="n">${esc(String(existing?.balance || 0))}</span>
           </div>
           <div class="cs-tr">
             <span>Bills &nbsp;:</span><span class="n cs-lim-bills">${esc(v.credit_limit_bills || '0')}</span><span class="n">0</span><span class="n">0</span>
@@ -1882,7 +2117,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
     w.body.append(margBar(title));
     w.body.append(screen);
 
-    const inputs = [...w.body.querySelectorAll('input:not([readonly]), select, .lf-grp-btn, .lf-mr-btn, .cl-btn')] as (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[];
+    const inputs = [...w.body.querySelectorAll('input:not([readonly]), select, .lf-grp-btn, .lf-st-btn, .lf-mr-btn, .cl-btn')] as (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[];
     const byKey = (k: string) => w.body.querySelector(`[data-k="${k}"]`) as HTMLInputElement | HTMLSelectElement | HTMLButtonElement;
 
     const btnSave = w.body.querySelector('.act-save') as HTMLButtonElement | null;
@@ -1958,7 +2193,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
         if (grpBtn) grpBtn.textContent = g.name.toUpperCase();
         dirty = true;
       }
-      const visibleInputs = [...w.body.querySelectorAll('input:not([readonly]), select, .lf-grp-btn, .lf-mr-btn, .cl-btn')].filter((el) => (el as HTMLElement).style.display !== 'none') as (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[];
+      const visibleInputs = [...w.body.querySelectorAll('input:not([readonly]), select, .lf-grp-btn, .lf-st-btn, .lf-mr-btn, .cl-btn')].filter((el) => (el as HTMLElement).style.display !== 'none') as (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[];
       const idx = visibleInputs.indexOf(byKey('group_id'));
       if (idx >= 0 && idx < visibleInputs.length - 1) {
         visibleInputs[idx + 1].focus();
@@ -1984,7 +2219,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
         }
         dirty = true;
       }
-      const visibleInputs = [...w.body.querySelectorAll('input:not([readonly]), select, .lf-grp-btn, .lf-mr-btn, .cl-btn')].filter((el) => (el as HTMLElement).style.display !== 'none') as (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[];
+      const visibleInputs = [...w.body.querySelectorAll('input:not([readonly]), select, .lf-grp-btn, .lf-st-btn, .lf-mr-btn, .cl-btn')].filter((el) => (el as HTMLElement).style.display !== 'none') as (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[];
       const idx = visibleInputs.indexOf(mrBtn as any);
       if (idx >= 0 && idx < visibleInputs.length - 1) {
         visibleInputs[idx + 1].focus();
@@ -1992,6 +2227,22 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
     };
 
     mrBtn?.addEventListener('click', () => { pickMRAction(); });
+
+    const stBtn = w.body.querySelector('.lf-st-btn') as HTMLButtonElement | null;
+    const stSelect = byKey('station_on') as HTMLSelectElement | null;
+    const pickStationAction = async () => {
+      const st = await pickStationPopup(v.city);
+      if (st && stBtn) { v.city = st; stBtn.textContent = st; dirty = true; }
+      const vis = [...w.body.querySelectorAll('input:not([readonly]), select, .lf-grp-btn, .lf-st-btn, .lf-mr-btn, .cl-btn')].filter((el) => (el as HTMLElement).style.display !== 'none') as HTMLElement[];
+      const idx = vis.indexOf(stBtn as HTMLElement);
+      if (st && idx >= 0 && idx < vis.length - 1) vis[idx + 1].focus(); else stBtn?.focus();
+    };
+    stBtn?.addEventListener('click', () => { pickStationAction(); });
+    stSelect?.addEventListener('change', () => {
+      v.station_on = stSelect.value;
+      if (stBtn) stBtn.style.display = stSelect.value === 'No' ? 'none' : '';
+      dirty = true;
+    });
 
     mrSelect?.addEventListener('change', () => {
       if (mrSelect.value === 'No') {
@@ -2010,16 +2261,17 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
       if (!name) { toast('Enter the Ledger name', true); byKey('name').focus(); return; }
 
       const out: Record<string, string> = {};
-      for (const el of w.body.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-k]:not(.lf-grp-btn):not(.lf-mr-btn)')) {
+      for (const el of w.body.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-k]:not(.lf-grp-btn):not(.lf-mr-btn):not(.lf-st-btn)')) {
         out[el.dataset.k!] = el.value.trim();
       }
       out.group_id = v.group_id;
+      out.city = v.city || '';
       out.mr_on = v.mr_on;
       out.mr_name = v.mr_name || '';
       out.mr_id = v.mr_id || '';
 
       // In Marg: if GSTIN is not entered, shift to UNREGISTERED
-      const isUnreg = !out.gstin && out.ledger_type !== 'COMPOSITION';
+      const isUnreg = !out.gstin && (out.ledger_type === 'REGISTERED' || out.ledger_type === 'UNREGISTERED');
       if (isUnreg) out.ledger_type = 'UNREGISTERED';
 
       const fullAddress = [out.address1, out.address2, out.address3].filter(Boolean).join('\n');
@@ -2036,6 +2288,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
         opening: Number(out.opening) || 0,
         opening_type: out.opening_type === 'Cr' ? 'Cr' : 'Dr',
         credit_limit: Number(out.credit_limit !== undefined ? out.credit_limit : existing?.credit_limit) || 0,
+        account_no: out.account_no ?? '',
       };
 
       const details: Record<string, string> = {
@@ -2050,9 +2303,9 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
       body.details = details;
 
       try {
-        const r = await api<{ id: number }>('/ledgers', { method: 'POST', body });
-        const id = (r as { id: number }).id;
-        toast('Ledger saved');
+        const r = await api<{ id: number; unique_ledger_code?: string }>('/ledgers', { method: 'POST', body });
+        const id = r.id;
+        toast(`Ledger saved${r.unique_ledger_code ? ` (Code: ${r.unique_ledger_code})` : ''} — Pending SuperAdmin Approval`);
         const savedLedger = await api<Ledger>(`/ledgers/${id}`);
 
         // Open the post-save menu (Screenshot 1) and line-by-line options
@@ -2081,6 +2334,11 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
 
       if (t === mrBtn && (k === 'Enter' || k === 'Space')) {
         pickMRAction();
+        return true;
+      }
+
+      if (t === stBtn && (k === 'Enter' || k === 'Space')) {
+        pickStationAction();
         return true;
       }
 
@@ -2115,7 +2373,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
         return false;
       }
 
-      const visibleInputs = [...w.body.querySelectorAll('input:not([readonly]), select, .lf-grp-btn, .lf-mr-btn, .cl-btn')]
+      const visibleInputs = [...w.body.querySelectorAll('input:not([readonly]), select, .lf-grp-btn, .lf-st-btn, .lf-mr-btn, .cl-btn')]
         .filter((el) => (el as HTMLElement).style.display !== 'none') as (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[];
       const i = visibleInputs.indexOf(t as any);
       if (i < 0) return false;
@@ -2184,10 +2442,11 @@ function bankDetailDialog(l: Ledger): Promise<Ledger | null> {
     const saveBank = async () => {
       for (const inp of inps) { det[inp.dataset.k!] = inp.value.trim(); }
       try {
-        await api(`/ledgers/${l.id}`, { method: 'PUT', body: { ...l, details: det } });
+        const q = coQuery(l);
+        await api(`/ledgers/${l.id}${q}`, { method: 'PUT', body: { ...l, details: det } });
         toast('Bank details saved');
         w.close();
-        resolve(await api<Ledger>(`/ledgers/${l.id}`));
+        resolve(withCrossCo(await api<Ledger>(`/ledgers/${l.id}${q}`), l));
       } catch (e) { toast((e as Error).message, true); }
     };
 
@@ -2227,10 +2486,11 @@ function upiDetailDialog(l: Ledger): Promise<Ledger | null> {
     const saveUpi = async () => {
       det.upi_id = inp.value.trim();
       try {
-        await api(`/ledgers/${l.id}`, { method: 'PUT', body: { ...l, details: det } });
+        const q = coQuery(l);
+        await api(`/ledgers/${l.id}${q}`, { method: 'PUT', body: { ...l, details: det } });
         toast('UPI ID saved');
         w.close();
-        resolve(await api<Ledger>(`/ledgers/${l.id}`));
+        resolve(withCrossCo(await api<Ledger>(`/ledgers/${l.id}${q}`), l));
       } catch (e) { toast((e as Error).message, true); }
     };
 
@@ -2258,10 +2518,19 @@ function otherDetailDialog(l: Ledger): Promise<Ledger | null> {
         <div class="sb-row"><span class="sb-l">Limit (Bills)</span><span class="sb-c">:</span><input data-k="credit_limit_bills" value="${esc(det.credit_limit_bills || '0')}" style="width:100px;text-align:right"></div>
         <div class="sb-row"><span class="sb-l">Due Days</span><span class="sb-c">:</span><input data-k="due_days" value="${esc(det.due_days || '0')}" style="width:100px;text-align:right"></div>
         <div class="sb-row"><span class="sb-l">Discount %</span><span class="sb-c">:</span><input data-k="discount_pct" value="${esc(det.discount_pct || '0.00')}" style="width:100px;text-align:right"></div>
+        <div class="sb-row"><span class="sb-l">Stop Billing</span><span class="sb-c">:</span><select data-k="stop_billing" style="width:70px">${['No', 'Yes'].map((o) => `<option${o === (det.stop_billing || 'No') ? ' selected' : ''}>${o}</option>`).join('')}</select></div>
+        <div class="sb-row"><span class="sb-l">Credit Status</span><span class="sb-c">:</span><span class="od-cl">${creditBadge(creditStatus(l)) || 'No Limit'}</span></div>
+        <div class="sb-row" style="font-size:12px;color:#555"><span><span class="cl-badge cl-green">&lt; 50%</span><span class="cl-badge cl-yellow">50 - 100%</span><span class="cl-badge cl-red">&gt; 100% / Stop = Blocked</span></span></div>
       </div>
     `;
 
-    const inps = [...w.body.querySelectorAll('input')] as HTMLInputElement[];
+    const inps = [...w.body.querySelectorAll('input, select')] as HTMLInputElement[];
+    const odCl = w.body.querySelector('.od-cl') as HTMLElement | null;
+    const refreshCl = () => {
+      const st = creditStatus({ credit_limit: Number(inps[0].value) || 0, balance: l.balance, details: JSON.stringify({ stop_billing: inps[4].value }) });
+      if (odCl) odCl.innerHTML = creditBadge(st) || 'No Limit';
+    };
+    inps.forEach((el) => { el.addEventListener('input', refreshCl); el.addEventListener('change', refreshCl); });
     inps[0]?.focus();
 
     const saveOther = async () => {
@@ -2269,11 +2538,13 @@ function otherDetailDialog(l: Ledger): Promise<Ledger | null> {
       det.credit_limit_bills = inps[1].value.trim();
       det.due_days = inps[2].value.trim();
       det.discount_pct = inps[3].value.trim();
+      det.stop_billing = inps[4].value === 'Yes' ? 'Yes' : 'No';
       try {
-        await api(`/ledgers/${l.id}`, { method: 'PUT', body: { ...l, credit_limit: crLimit, details: det } });
+        const q = coQuery(l);
+        await api(`/ledgers/${l.id}${q}`, { method: 'PUT', body: { ...l, credit_limit: crLimit, details: det } });
         toast('Details saved');
         w.close();
-        resolve(await api<Ledger>(`/ledgers/${l.id}`));
+        resolve(withCrossCo(await api<Ledger>(`/ledgers/${l.id}${q}`), l));
       } catch (e) { toast((e as Error).message, true); }
     };
 
@@ -2313,10 +2584,11 @@ function notesDialog(l: Ledger): Promise<Ledger | null> {
     const saveNotes = async () => {
       det.notes = ta.value.trim();
       try {
-        await api(`/ledgers/${l.id}`, { method: 'PUT', body: { ...l, details: det } });
+        const q = coQuery(l);
+        await api(`/ledgers/${l.id}${q}`, { method: 'PUT', body: { ...l, details: det } });
         toast('Notes saved');
         w.close();
-        resolve(await api<Ledger>(`/ledgers/${l.id}`));
+        resolve(withCrossCo(await api<Ledger>(`/ledgers/${l.id}${q}`), l));
       } catch (e) { toast((e as Error).message, true); }
     };
 

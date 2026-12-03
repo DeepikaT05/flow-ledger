@@ -6,7 +6,7 @@
 import { MENU_TREE, SPECIAL, GRANTABLE, type MenuNode } from '../shared/menuPerms.ts';
 
 interface Me { token: string; id: number; name: string; role: string; is_super: boolean }
-interface Company { id: number; name: string; station: string; address1: string | null; address2: string | null; gstin: string | null; state: string | null; file: string }
+interface Company { id: number; name: string; station: string; address1: string | null; address2: string | null; gstin: string | null; state: string | null; file: string; company_code?: string; shared_ledger_company_ids?: number[] }
 interface User {
   id: number;
   name: string;
@@ -16,9 +16,11 @@ interface User {
   access_type?: 'BOTH' | 'APP' | 'WEB';
   app_perms?: Record<string, boolean>;
   company_ids?: number[];
+  shared_ledger_mode?: 'DEFAULT' | 'CUSTOM';
+  shared_ledger_company_ids?: number[];
 }
 interface Role { id: number; name: string; is_super: number; perms: string[]; users: number }
-type Tab = 'companies' | 'users' | 'roles';
+type Tab = 'companies' | 'users' | 'roles' | 'approvals';
 
 // ---------------------------------------------------------------- storage
 const store = {
@@ -31,7 +33,7 @@ const store = {
 const SERVER = '';
 store.del('margAdmin.server');   // the old login-screen setting
 let me: Me | null = (() => { try { return JSON.parse(store.get('margAdmin.me') ?? 'null') as Me | null; } catch { return null; } })();
-let tab: Tab = (['companies', 'users', 'roles'] as Tab[]).find((t) => t === store.get('margAdmin.tab')) ?? 'companies';
+let tab: Tab = (['companies', 'users', 'roles', 'approvals'] as Tab[]).find((t) => t === store.get('margAdmin.tab')) ?? 'companies';
 
 // Roles & Permissions editor state (survives a re-render of the page).
 let roleSel: number | undefined;
@@ -65,7 +67,24 @@ const ICON = {
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.5 3.3-5.5 6.5-5.5s5.9 2 6.5 5.5"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18.5 14.8c1.7.8 2.8 2.5 3 5.2"/>',
   shield: '<path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.2 7.5 9.5 4.4-1.3 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  download: '<path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  check: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
 };
+
+function downloadCsv(filename: string, headers: string[], rows: (string | number | boolean | null | undefined)[][]) {
+  const q = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [headers.map(q).join(','), ...rows.map((r) => r.map(q).join(','))];
+  const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename.endsWith('.csv') ? filename : `${filename}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast(`CSV downloaded: ${a.download}`);
+}
 
 // ---------------------------------------------------------------- API
 async function api<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<T> {
@@ -249,6 +268,7 @@ function loginView() {
 function shellView() {
   const tabs: [Tab, string, string][] = [
     ['companies', 'Companies', ICON.building],
+    ['approvals', 'Ledger Approvals', ICON.check],
     ['users', 'Users', ICON.users],
     ['roles', 'Roles & Permissions', ICON.shield],
   ];
@@ -282,7 +302,7 @@ function shellView() {
       }, svg(icon), h('span', {}, label)))),
     content);
 
-  const view = tab === 'companies' ? companiesView : tab === 'users' ? usersView : rolesView;
+  const view = tab === 'companies' ? companiesView : tab === 'approvals' ? approvalsView : tab === 'users' ? usersView : rolesView;
   view(content).catch((e) => content.replaceChildren(h('div', { class: 'empty err' }, (e as Error).message)));
   return shell;
 }
@@ -291,6 +311,8 @@ const pageHead = (title: string, sub: string, action?: Node) =>
   h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, title), h('p', { class: 'muted' }, sub)), action ?? null);
 const loading = () => h('div', { class: 'empty' }, 'Loading…');
 const addBtn = (label: string, onclick: () => void) => h('button', { class: 'btn primary', type: 'button', onclick }, svg(ICON.plus), h('span', {}, label));
+const csvBtn = (onclick: () => void) => h('button', { class: 'btn', type: 'button', onclick }, svg(ICON.download), h('span', {}, 'Export CSV'));
+const headActions = (...btns: Node[]) => h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center' }, ...btns);
 
 // ---------------------------------------------------------------- companies
 const STATES = ['Andaman and Nicobar Islands', 'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chandigarh', 'Chhattisgarh',
@@ -304,7 +326,6 @@ function companyForm(c?: Company) {
   const cur = fyStartYear();
   const fields: Field[] = [
     { name: 'name', label: 'Company name', required: true, upper: true, value: c?.name },
-    { name: 'station', label: 'Station / short code', upper: true, value: c?.station, hint: 'Shown next to the name in the company list' },
     {
       name: 'business_type', label: 'Business Type', type: 'select',
       value: (c as any)?.business_type || (c as any)?.details?.business || 'BILLING (GENERAL)',
@@ -335,7 +356,7 @@ function companyForm(c?: Company) {
     });
   }
   formModal(c ? `Edit ${c.name}` : 'New company', fields, c ? 'Save changes' : 'Create company', async (v) => {
-    const body = { ...v, name: v.name.toUpperCase(), station: v.station.toUpperCase(), gstin: v.gstin.toUpperCase() };
+    const body = { ...v, name: v.name.toUpperCase(), station: '', gstin: v.gstin.toUpperCase() };
     if (c) await api(`/companies/${c.id}`, 'PUT', body);
     else await api('/companies', 'POST', body);
     toast(c ? 'Company updated' : `${body.name} created`);
@@ -347,18 +368,84 @@ async function companiesView(root: HTMLElement) {
   root.replaceChildren(pageHead('Companies', 'Each company keeps its own ledgers, items and bills.', addBtn('New company', () => companyForm())), loading());
   const list = await api<Company[]>('/companies');
 
-  const search = h('input', { type: 'search', class: 'search', placeholder: 'Search by name, station, state or GSTIN', 'aria-label': 'Search companies' });
+  const search = h('input', { type: 'search', class: 'search', placeholder: 'Search by name, company code, state or GSTIN', 'aria-label': 'Search companies' });
   const grid = h('div', { class: 'cards' });
   const meta = (k: string, v: string) => [h('dt', {}, k), h('dd', {}, v || '—')];
 
+  const shareLedgersModal = (c: Company) => {
+    const others = list.filter((x) => x.id !== c.id);
+    if (!others.length) {
+      toast('Create at least 2 companies first to share ledgers', 'err');
+      return;
+    }
+    const selected = new Set<number>(c.shared_ledger_company_ids ?? []);
+    const checkboxes: { id: number; box: HTMLInputElement }[] = [];
+    const listWrap = h('div', { style: 'display:flex;flex-direction:column;gap:8px;max-height:52vh;overflow:auto;margin-top:8px;' },
+      others.map((o) => {
+        const box = h('input', {
+          type: 'checkbox',
+          checked: selected.has(o.id),
+          onchange: () => { if (box.checked) selected.add(o.id); else selected.delete(o.id); },
+        }) as HTMLInputElement;
+        checkboxes.push({ id: o.id, box });
+        const label = o.company_code ? `${o.name} (${o.company_code})` : o.name;
+        return h('label', {
+          style: 'display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;cursor:pointer;background:var(--surface);',
+        }, box, h('div', {}, h('strong', { style: 'display:block;font-size:.92rem;' }, label), o.gstin ? h('small', { class: 'muted' }, `GSTIN: ${o.gstin}`) : null));
+      }),
+    );
+    const err = h('div', { class: 'form-err', role: 'alert' });
+    const body = h('div', {},
+      h('p', { class: 'muted', style: 'margin-bottom:10px;' }, `Select which companies' ledgers should be visible (View-Only on Ctrl+L) inside ${c.name}:`),
+      h('div', { style: 'display:flex;gap:8px;margin-bottom:6px;' },
+        h('button', { class: 'btn small', type: 'button', onclick: () => checkboxes.forEach((x) => { x.box.checked = true; selected.add(x.id); }) }, 'Select All'),
+        h('button', { class: 'btn small', type: 'button', onclick: () => checkboxes.forEach((x) => { x.box.checked = false; selected.delete(x.id); }) }, 'Clear All'),
+      ),
+      listWrap,
+      err,
+    );
+    let modal: { close: () => void };
+    const saveBtn = h('button', {
+      class: 'btn primary',
+      type: 'button',
+      onclick: async () => {
+        saveBtn.disabled = true;
+        err.textContent = '';
+        try {
+          await api(`/companies/${c.id}/ledger-shares`, 'PUT', { source_company_ids: [...selected] });
+          modal.close();
+          toast(`Shared ledgers updated for ${c.name}`);
+          render();
+        } catch (e) {
+          err.textContent = (e as Error).message;
+          saveBtn.disabled = false;
+        }
+      },
+    }, 'Save') as HTMLButtonElement;
+    const cancelBtn = h('button', { class: 'btn', type: 'button', onclick: () => modal.close() }, 'Cancel');
+    modal = openModal(`Shared Ledgers (View-Only) — ${c.name}`, body, [cancelBtn, saveBtn]);
+  };
+
+  const sharedLabel = (c: Company) => {
+    const ids = c.shared_ledger_company_ids ?? [];
+    if (!ids.length) return 'None';
+    return ids.map((id) => {
+      const co = list.find((x) => x.id === id);
+      return co ? (co.company_code || co.name) : String(id);
+    }).join(', ');
+  };
+
   const card = (c: Company) => h('article', { class: 'card' },
-    h('div', { class: 'card-top' }, h('h3', {}, c.name), c.station ? h('span', { class: 'badge' }, c.station) : null),
+    h('div', { class: 'card-top' }, h('h3', {}, c.name), h('div', { style: 'display:flex;gap:6px;align-items:center;' }, c.company_code ? h('span', { class: 'badge gold' }, `Code: ${c.company_code}`) : null)),
     h('dl', { class: 'meta' },
+      meta('Company Code', c.company_code ?? '—'),
       meta('Address', [c.address1, c.address2].filter(Boolean).join(', ')),
       meta('GSTIN', c.gstin ?? ''),
-      meta('State', c.state ?? '')),
+      meta('State', c.state ?? ''),
+      meta('Shared Ledgers', sharedLabel(c))),
     h('div', { class: 'card-actions' },
       h('button', { class: 'btn small', type: 'button', onclick: () => companyForm(c) }, 'Edit'),
+      h('button', { class: 'btn small', type: 'button', onclick: () => shareLedgersModal(c) }, 'Shared Ledgers'),
       h('button', {
         class: 'btn small', type: 'button', onclick: async (e: Event) => {
           const b = e.currentTarget as HTMLButtonElement;
@@ -376,15 +463,175 @@ async function companiesView(root: HTMLElement) {
 
   const draw = () => {
     const q = search.value.trim().toLowerCase();
-    const rows = list.filter((c) => !q || `${c.name} ${c.station} ${c.state ?? ''} ${c.gstin ?? ''}`.toLowerCase().includes(q));
+    const rows = list.filter((c) => !q || `${c.name} ${c.company_code ?? ''} ${c.state ?? ''} ${c.gstin ?? ''}`.toLowerCase().includes(q));
     grid.replaceChildren(...(rows.length ? rows.map(card) : [h('div', { class: 'empty' }, q ? 'No company matches your search' : 'No companies yet. Create the first one.')]));
   };
   search.addEventListener('input', draw);
   draw();
   root.replaceChildren(
-    pageHead('Companies', `${list.length} compan${list.length === 1 ? 'y' : 'ies'}. Each keeps its own ledgers, items and bills.`, addBtn('New company', () => companyForm())),
+    pageHead('Companies', `${list.length} compan${list.length === 1 ? 'y' : 'ies'}. Each keeps its own ledgers, items and bills.`, headActions(
+      csvBtn(() => downloadCsv('Companies.csv', ['ID', 'Company Code', 'Name', 'Address 1', 'Address 2', 'GSTIN', 'State', 'DB File'],
+        list.map((c) => [c.id, c.company_code ?? '', c.name, c.address1 ?? '', c.address2 ?? '', c.gstin ?? '', c.state ?? '', c.file]))),
+      addBtn('New company', () => companyForm()),
+    )),
     h('div', { class: 'toolbar' }, search),
     grid);
+}
+
+// ---------------------------------------------------------------- ledger approvals
+interface ApprovalLedger {
+  id: number; name: string; phone: string; opening: number; opening_type: string; credit_limit: number;
+  account_no: string; ledger_code: string; unique_ledger_code: string; approval_status: string;
+  created_by_name: string; created_at: string; approval_remarks: string; group_name: string;
+  company_id: number; company_name: string; company_code: string; outstanding: number;
+}
+interface ApprovalHistoryRow {
+  id: number; ledger_id: number; previous_status: string; new_status: string;
+  action_by_name: string; action_at: string; remarks: string;
+}
+
+let approvalFilter = 'Pending Approval';
+
+async function approvalsView(root: HTMLElement) {
+  root.replaceChildren(pageHead('Ledger Approvals', 'Review, approve, deactivate, reject, or request changes on ledgers across all companies.'), loading());
+  const all = await api<ApprovalLedger[]>('/admin/ledger-approvals?status=ALL');
+
+  const STATUSES = ['ALL', 'Pending Approval', 'Changes Requested', 'Active', 'Inactive', 'Blocked', 'Rejected'] as const;
+  const badgeStyle = (st: string) => {
+    if (st === 'Active') return 'background:#dcfce7;color:#166534;border:1px solid #86efac;';
+    if (st === 'Inactive') return 'background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;';
+    if (st === 'Blocked') return 'background:#fecaca;color:#7f1d1d;border:1px solid #f87171;';
+    if (st === 'Pending Approval') return 'background:#fef9c3;color:#854d0e;border:1px solid #fde047;';
+    if (st === 'Rejected') return 'background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;';
+    return 'background:#ffedd5;color:#9a3412;border:1px solid #fdba74;';
+  };
+
+  const search = h('input', { type: 'search', class: 'search', placeholder: 'Search ledger name, unique code, company, phone, creator...' }) as HTMLInputElement;
+  const listWrap = h('div', { class: 'cards', style: 'grid-template-columns:1fr;' });
+
+  const act = async (r: ApprovalLedger, action: 'approve' | 'reject' | 'inactive' | 'request_changes' | 'block' | 'unblock') => {
+    if (action === 'reject' || action === 'request_changes' || action === 'block') {
+      const title = action === 'reject' ? `Reject Ledger — ${r.name}` : action === 'block' ? `Block Ledger — ${r.name}` : `Request Changes — ${r.name}`;
+      const label = action === 'reject' ? 'Rejection Reason' : action === 'block' ? 'Block Reason (optional)' : 'Modification Remarks';
+      const btnText = action === 'reject' ? 'Reject Ledger' : action === 'block' ? 'Block Ledger' : 'Send Back for Changes';
+      await formModal(title, [{ name: 'remarks', label, required: action !== 'block', placeholder: 'Enter clear reason / remarks...' }],
+        btnText,
+        async (v) => {
+          await api(`/admin/ledger-approvals/${r.company_id}/${r.id}`, 'POST', { action, remarks: v.remarks });
+          toast(`Ledger "${r.name}" updated`);
+          render();
+        });
+      return;
+    }
+    const title = action === 'unblock' ? 'Unblock Ledger' : action === 'approve' ? 'Approve & Activate' : 'Set Inactive';
+    const msg = action === 'unblock'
+      ? `Unblock and activate "${r.name}" (${r.unique_ledger_code}) for credit transactions?`
+      : action === 'approve'
+        ? `Approve and activate "${r.name}" (${r.unique_ledger_code}) for credit transactions?`
+        : `Set "${r.name}" (${r.unique_ledger_code}) as Inactive? Credit sales will be blocked.`;
+    const ok = await confirmModal(
+      title,
+      msg,
+      title,
+      action === 'inactive',
+    );
+    if (!ok) return;
+    try {
+      await api(`/admin/ledger-approvals/${r.company_id}/${r.id}`, 'POST', { action, remarks: '' });
+      toast(`Ledger "${r.name}" ${action === 'inactive' ? 'marked Inactive' : action === 'unblock' ? 'unblocked & activated' : 'activated'}`);
+      render();
+    } catch (e) { fail(e); }
+  };
+
+  const showHistory = async (r: ApprovalLedger) => {
+    const hist = await api<ApprovalHistoryRow[]>(`/admin/ledger-approvals/${r.company_id}/${r.id}/history`);
+    const body = h('div', { style: 'max-height:55vh;overflow:auto;' },
+      hist.length
+        ? h('div', { style: 'display:flex;flex-direction:column;gap:8px;' }, hist.map((x) =>
+            h('div', { style: 'padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface-2);' },
+              h('div', { style: 'display:flex;justify-content:space-between;gap:8px;font-weight:600;font-size:.9rem;' },
+                h('span', {}, `${x.previous_status || 'New'} → ${x.new_status}`),
+                h('small', { class: 'muted' }, x.action_at)),
+              h('div', { style: 'font-size:.85rem;margin-top:3px;' }, `By: ${x.action_by_name || 'System'}${x.remarks ? ` · ${x.remarks}` : ''}`))))
+        : h('div', { class: 'empty' }, 'No approval history recorded yet.'));
+    const closeBtn = h('button', { class: 'btn', type: 'button', onclick: () => m.close() }, 'Close');
+    const m = openModal(`Approval History — ${r.name} (${r.unique_ledger_code})`, body, [closeBtn]);
+  };
+
+  const countOf = (st: string) => (st === 'ALL' ? all.length : all.filter((x) => x.approval_status === st).length);
+
+  const filterBar = h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;' },
+    STATUSES.map((st) => h('button', {
+      type: 'button',
+      class: `btn small${approvalFilter === st ? ' primary' : ''}`,
+      onclick: () => { approvalFilter = st; draw(); },
+    }, `${st} (${countOf(st)})`)),
+  );
+
+  const moneyFmt = (n: number) => Number(n || 0).toFixed(2);
+  const draw = () => {
+    [...filterBar.children].forEach((b, idx) => {
+      const st = STATUSES[idx];
+      b.className = `btn small${approvalFilter === st ? ' primary' : ''}`;
+    });
+    const q = search.value.trim().toLowerCase();
+    const rows = all.filter((r) => {
+      if (approvalFilter !== 'ALL' && r.approval_status !== approvalFilter) return false;
+      if (!q) return true;
+      return `${r.name} ${r.unique_ledger_code} ${r.ledger_code} ${r.company_name} ${r.company_code} ${r.phone} ${r.created_by_name} ${r.account_no}`
+        .toLowerCase().includes(q);
+    });
+
+    if (!rows.length) {
+      listWrap.replaceChildren(h('div', { class: 'empty' }, 'No ledgers match this filter.'));
+      return;
+    }
+
+    listWrap.replaceChildren(...rows.map((r) => h('article', { class: 'card' },
+      h('div', { class: 'card-top', style: 'flex-wrap:wrap;gap:8px;' },
+        h('div', {},
+          h('h3', {}, r.name),
+          h('small', { class: 'muted' }, `${r.company_name} (Code: ${r.company_code}) · ${r.group_name}`)),
+        h('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;' },
+          r.unique_ledger_code ? h('span', { class: 'badge' }, `ID: ${r.unique_ledger_code}`) : null,
+          h('span', { class: 'badge', style: badgeStyle(r.approval_status) }, r.approval_status))),
+      h('dl', { class: 'meta', style: 'grid-template-columns:repeat(auto-fit,minmax(170px,1fr));' },
+        [h('dt', {}, 'Account No.'), h('dd', {}, r.account_no || '—')],
+        [h('dt', {}, 'Contact No.'), h('dd', {}, r.phone || '—')],
+        [h('dt', {}, 'Opening Balance'), h('dd', {}, `${moneyFmt(r.opening)} ${r.opening_type}`)],
+        [h('dt', {}, 'Credit Limit'), h('dd', {}, `₹${moneyFmt(r.credit_limit)}`)],
+        [h('dt', {}, 'Outstanding'), h('dd', {}, `${moneyFmt(Math.abs(r.outstanding))} ${r.outstanding >= 0 ? 'Dr' : 'Cr'}`)],
+        [h('dt', {}, 'Created By'), h('dd', {}, `${r.created_by_name || 'Legacy'}${r.created_at ? ` · ${r.created_at}` : ''}`)],
+        ...(r.approval_remarks ? [[h('dt', {}, 'Remarks'), h('dd', {}, r.approval_remarks)]] : []),
+      ),
+      h('div', { class: 'card-actions', style: 'flex-wrap:wrap;' },
+        r.approval_status !== 'Active' && r.approval_status !== 'Blocked'
+          ? h('button', { class: 'btn small primary', type: 'button', onclick: () => act(r, 'approve') },
+              r.approval_status === 'Pending Approval' || r.approval_status === 'Changes Requested' ? 'Approve & Activate' : 'Set Active')
+          : null,
+        r.approval_status !== 'Inactive' ? h('button', { class: 'btn small', type: 'button', onclick: () => act(r, 'inactive') }, 'Set Inactive') : null,
+        r.approval_status === 'Blocked'
+          ? h('button', { class: 'btn small primary', type: 'button', onclick: () => act(r, 'unblock') }, 'Unblock')
+          : h('button', { class: 'btn small danger-ghost', type: 'button', onclick: () => act(r, 'block') }, 'Block'),
+        r.approval_status !== 'Changes Requested' ? h('button', { class: 'btn small', type: 'button', onclick: () => act(r, 'request_changes') }, 'Request Changes') : null,
+        r.approval_status !== 'Rejected' ? h('button', { class: 'btn small danger-ghost', type: 'button', onclick: () => act(r, 'reject') }, 'Reject') : null,
+        h('button', { class: 'btn small', type: 'button', onclick: () => showHistory(r) }, 'History'),
+      ),
+    )));
+  };
+
+  search.addEventListener('input', draw);
+  draw();
+  const pendingCount = countOf('Pending Approval');
+  root.replaceChildren(
+    pageHead('Ledger Approvals', `${pendingCount} pending approval · ${all.length} total non-system ledgers across all companies.`,
+      csvBtn(() => downloadCsv('Ledger_Approvals.csv',
+        ['Unique ID', 'Ledger Name', 'Account No', 'Company', 'Company Code', 'Phone', 'Opening', 'Dr/Cr', 'Credit Limit', 'Outstanding', 'Created By', 'Created At', 'Status', 'Remarks'],
+        all.map((r) => [r.unique_ledger_code, r.name, r.account_no, r.company_name, r.company_code, r.phone, r.opening, r.opening_type, r.credit_limit, r.outstanding, r.created_by_name, r.created_at, r.approval_status, r.approval_remarks])))),
+    filterBar,
+    h('div', { class: 'toolbar' }, search),
+    listWrap,
+  );
 }
 
 // ---------------------------------------------------------------- users
@@ -559,6 +806,37 @@ async function usersView(root: HTMLElement) {
       coContainer
     );
 
+    const sharedModeSelect = h('select', { id: 'u-shared-mode' },
+      h('option', { value: 'DEFAULT', selected: userToEdit?.shared_ledger_mode !== 'CUSTOM' }, 'Use Company Default (Shared Ledgers)'),
+      h('option', { value: 'CUSTOM', selected: userToEdit?.shared_ledger_mode === 'CUSTOM' }, 'Custom for this User (Select Companies)'),
+    ) as HTMLSelectElement;
+    const sharedSet = new Set(userToEdit?.shared_ledger_company_ids ?? []);
+    const sharedChecks = companies.map((c) => ({
+      id: c.id,
+      el: h('input', { type: 'checkbox', checked: sharedSet.has(c.id) }) as HTMLInputElement,
+      name: c.company_code ? `${c.name} (${c.company_code})` : c.name,
+    }));
+    const sharedCustomBox = h('div', { style: 'margin-top:8px;' },
+      h('div', { class: 'apk-grid' }, sharedChecks.map((c) => h('label', { class: 'apk-check' }, c.el, h('span', {}, c.name)))),
+      h('small', { class: 'muted', style: 'display:block;margin-top:4px;' }, 'This user will see View-Only ledgers from selected companies in Ctrl+L (plus their open company).'),
+    );
+    const updateSharedMode = () => {
+      sharedCustomBox.hidden = sharedModeSelect.value !== 'CUSTOM';
+    };
+    sharedModeSelect.addEventListener('change', updateSharedMode);
+    updateSharedMode();
+    const sharedBox = h('div', { class: 'apk-box' },
+      h('div', { class: 'apk-title' },
+        h('span', {}, 'Cross-Company View-Only Ledgers (Ctrl+L)'),
+        h('small', { class: 'muted' }, 'All Companies')
+      ),
+      h('label', { class: 'field', for: 'u-shared-mode', style: 'margin:0;' },
+        h('span', { class: 'field-label' }, 'Ledger Visibility'),
+        sharedModeSelect
+      ),
+      sharedCustomBox
+    );
+
     const updateApkVis = () => {
       apkBox.hidden = accessSelect.value === 'WEB';
     };
@@ -599,6 +877,7 @@ async function usersView(root: HTMLElement) {
       ),
       apkBox,
       coBox,
+      sharedBox,
       err
     );
 
@@ -653,6 +932,9 @@ async function usersView(root: HTMLElement) {
         finalCompanyIds = [];
       }
 
+      const sharedMode = sharedModeSelect.value === 'CUSTOM' ? 'CUSTOM' : 'DEFAULT';
+      const sharedCoIds = sharedMode === 'CUSTOM' ? sharedChecks.filter((c) => c.el.checked).map((c) => c.id) : [];
+
       saveBtn.disabled = true;
       try {
         if (isEdit) {
@@ -661,6 +943,8 @@ async function usersView(root: HTMLElement) {
             access_type: accessSelect.value,
             app_perms: appPermsData,
             company_ids: finalCompanyIds,
+            shared_ledger_mode: sharedMode,
+            shared_ledger_company_ids: sharedCoIds,
           });
           toast(`Permissions updated for ${userToEdit!.name}`);
         } else {
@@ -671,6 +955,8 @@ async function usersView(root: HTMLElement) {
             access_type: accessSelect.value,
             app_perms: appPermsData,
             company_ids: finalCompanyIds,
+            shared_ledger_mode: sharedMode,
+            shared_ledger_company_ids: sharedCoIds,
           });
           toast(`User ${name} created successfully`);
         }
@@ -749,7 +1035,14 @@ async function usersView(root: HTMLElement) {
   });
 
   root.replaceChildren(
-    pageHead('Users', `${users.length} user${users.length === 1 ? '' : 's'} · ${supers} SuperAdmin${supers === 1 ? '' : 's'}`, addBtn('New user', () => userModal())),
+    pageHead('Users', `${users.length} user${users.length === 1 ? '' : 's'} · ${supers} SuperAdmin${supers === 1 ? '' : 's'}`, headActions(
+      csvBtn(() => downloadCsv('Users.csv', ['ID', 'User Name', 'Role', 'SuperAdmin', 'Access Type', 'Companies'],
+        users.map((u) => [
+          u.id, u.name, u.role ?? '', u.is_super ? 'Yes' : 'No', u.access_type || 'BOTH',
+          u.is_super || !u.company_ids?.length ? 'All Companies' : u.company_ids.map((id) => companies.find((c) => c.id === id)?.name ?? id).join('; '),
+        ]))),
+      addBtn('New user', () => userModal()),
+    )),
     h('ul', { class: 'user-list' }, rows));
 }
 
@@ -934,7 +1227,27 @@ async function rolesView(root: HTMLElement) {
   drawList();
   drawEditor();
   root.replaceChildren(
-    pageHead('Roles & Permissions', 'Tick exactly which pages and features each role gets.', addBtn('New role', () => newRole())),
+    pageHead('Roles & Permissions', 'Tick exactly which pages and features each role gets.', headActions(
+      csvBtn(() => {
+        const flatPerms: { group: string; label: string; key: string }[] = [
+          ...SPECIAL.map((p) => ({ group: 'Special Powers', label: p.label, key: p.key })),
+        ];
+        const walk = (n: MenuNode) => {
+          if (n.children) n.children.forEach(walk);
+          else flatPerms.push({ group: n.path[0] || 'Menu', label: n.path.join(' › '), key: n.key });
+        };
+        MENU_TREE.forEach(walk);
+        const csvRows: (string | number)[][] = [];
+        for (const r of roles) {
+          const set = new Set(r.perms ?? []);
+          for (const p of flatPerms) {
+            csvRows.push([r.name, r.users, r.is_super ? 'Yes' : 'No', p.group, p.label, p.key, r.is_super || set.has(p.key) ? 'Allowed' : 'Denied']);
+          }
+        }
+        downloadCsv('Roles_Permissions.csv', ['Role', 'Users', 'SuperAdmin', 'Group', 'Permission', 'Key', 'Access'], csvRows);
+      }),
+      addBtn('New role', () => newRole()),
+    )),
     h('div', { class: 'roles-layout' }, listEl, editor));
 }
 

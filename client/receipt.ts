@@ -6,6 +6,7 @@
 // The CUSTOMER STATUS panel on the right follows the chosen party.
 import { api, esc, toast, h, today, money, openWin } from './ui.ts';
 import { margBar, margPop } from './margui.ts';
+import { creditStatus, creditBadge } from './creditlimit.ts';
 import { pickParty } from './sale.ts';
 import { canAction, canBackdate, session, NO_DATE } from './session.ts';
 import { type Ledger } from './masters.ts';
@@ -17,7 +18,7 @@ export interface Status {
   name: string; phone: string; balance: number; bills: number; days: number;
   mobile?: string; payid?: string; type_desc?: string;
   is_supplier?: boolean;
-  credit_limit?: number; credit_limit_bills?: number; credit_days?: number;
+  credit_limit?: number; credit_limit_bills?: number; credit_days?: number; stop_billing?: boolean;
   turnover_ratio?: string; avg_pm?: number; avg_pw?: number; avg_pd?: number; avg_coll_days?: number;
   last_sale: { net: number; date: string; days: number } | null;
   last_receipt: { amount: number; date: string; days: number } | null;
@@ -235,14 +236,15 @@ export function statusHtml(s: Status, supplier = false) {
   const balAmt = s.balance ? Math.abs(s.balance) : 0;
   const billsCount = s.os_bills ? s.os_bills.length : (s.bills || 0);
   const maxDays = s.os_bills && s.os_bills.length ? Math.max(...s.os_bills.map((b) => b.days)) : (s.days || 0);
-  return `<div class="bar">&#10004; ${isSupp ? 'SUPPLIER' : 'CUSTOMER'} STATUS</div>
+  const cl = isSupp ? creditStatus(null) : creditStatus({ credit_limit: s.credit_limit, balance: s.balance, details: s.stop_billing ? '{"stop_billing":"Yes"}' : '' });
+  return `<div class="bar">&#10004; ${isSupp ? 'SUPPLIER' : 'CUSTOMER'} STATUS${creditBadge(cl)}</div>
       <div class="nm">${esc(s.name.toUpperCase())}</div>
       <div>Phone &nbsp;: ${esc(s.phone)}</div>
       ${s.mobile ? `<div>Mobile : ${esc(s.mobile)}</div>` : ''}
       <div>Type &nbsp;&nbsp;: ${esc(s.type_desc || 'Manual-Only Indicate')}</div>
       <div class="cs-table">
         <div class="cs-tr cs-th"><span>DESC.</span><span class="n">LIMIT</span><span class="n">PRIMARY</span><span class="n">BALANCE</span></div>
-        <div class="cs-tr"><span>Amount :</span><span class="n" style="${s.credit_limit && balAmt > s.credit_limit ? 'color:#a5121a;font-weight:bold;' : ''}">${s.credit_limit ? Math.round(s.credit_limit) : 0}</span><span class="n">0</span><span class="n">${balAmt ? Math.round(balAmt) : 0}</span></div>
+        <div class="cs-tr"><span>Amount :</span><span class="n${cl.level !== 'none' ? ` cl-${cl.level}` : ''}">${s.credit_limit ? Math.round(s.credit_limit) : 0}</span><span class="n">0</span><span class="n">${balAmt ? Math.round(balAmt) : 0}</span></div>
         <div class="cs-tr"><span>Bills &nbsp;:</span><span class="n" style="${s.credit_limit_bills && billsCount > s.credit_limit_bills ? 'color:#a5121a;font-weight:bold;' : ''}">${s.credit_limit_bills || 0}</span><span class="n">0</span><span class="n">${billsCount}</span></div>
         <div class="cs-tr"><span>Days &nbsp;&nbsp;:</span><span class="n" style="${s.credit_days && maxDays > s.credit_days ? 'color:#a5121a;font-weight:bold;' : ''}">${s.credit_days || 0}</span><span class="n">0</span><span class="n">${maxDays}</span></div>
       </div>

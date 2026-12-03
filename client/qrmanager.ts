@@ -4,6 +4,7 @@ import { printJewelTagWeb, printMultipleJewelTags, tagOfItem, jewelTagSvg, barco
 import { printAgroStickerWeb, printMultipleAgroStickersWeb, agroStickerSingleSvg, agroTagOfItem, AgroSticker } from './agrotag.ts';
 import { itemForm, type Item } from './masters.ts';
 import { isJewellery } from './jewellery.ts';
+import { downloadCsv } from './export.ts';
 
 export async function qrManagerScreen(jewelOnly = false) {
   const co = await api<any>('/company').catch(() => ({}));
@@ -16,7 +17,7 @@ export async function qrManagerScreen(jewelOnly = false) {
 
   const title = isJewel ? 'SAVED QR MASTER (ALL JEWELLERY TAGS)' : 'SAVED BARCODE & QR MASTER (PRODUCT STICKERS)';
   const w = margWin(title);
-  w.setFoot('<span><b>Enter/Space</b>-Preview</span><span><b>Alt+P</b>-Print Tag/Sticker</span><span><b>F2</b>-New Item</span><span><b>F3</b>-Edit Item</span><span><b>Esc</b>-Exit</span>');
+  w.setFoot('<span><b>Enter/Space</b>-Preview</span><span><b>Alt+P</b>-Print Tag/Sticker</span><span><b>Alt+X</b>-Export CSV</span><span><b>F2</b>-New Item</span><span><b>F3</b>-Edit Item</span><span><b>Esc</b>-Exit</span>');
 
   const container = h('div', { class: 'qr-mgr-wrap', style: 'display:flex; flex-direction:column; height:100%; background:#f1f5f9;' });
   const topBar = h('div', { style: 'padding:8px 16px; background:#fff; border-bottom:1px solid #cbd5e1; display:flex; align-items:center; gap:12px; flex-wrap:wrap;' });
@@ -37,6 +38,9 @@ export async function qrManagerScreen(jewelOnly = false) {
     </div>
     ${filterButtonsHtml}
     <div style="margin-left:auto; display:flex; gap:8px;">
+      <button type="button" class="btn-export-csv" style="background:#1b6338; color:#fff; font-weight:700; font-size:12px; padding:6px 12px; border:1px solid #82cfa0; border-radius:4px; cursor:pointer; box-shadow:0 1px 2px rgba(0,0,0,0.1);">
+        📄 Export CSV
+      </button>
       <button type="button" class="btn-bulk-print" style="background:#15803d; color:#fff; font-weight:700; font-size:12px; padding:6px 14px; border:none; border-radius:4px; cursor:pointer; box-shadow:0 1px 2px rgba(0,0,0,0.1);">
         🖨️ Bulk Print All ${isJewel ? 'Tags' : 'Stickers'}
       </button>
@@ -349,6 +353,26 @@ export async function qrManagerScreen(jewelOnly = false) {
     }
   }
 
+  function exportQrCsv() {
+    const visible = getVisible();
+    if (!visible.length) { toast('No items to export', true); return; }
+    if (isJewel) {
+      downloadCsv(
+        'Jewellery_Tags_QR.csv',
+        ['Tag / Code', 'Product Name', 'GW', 'LESS', 'NW', 'MKG', 'Metal', 'Stock', 'Unit'],
+        visible.map(({ item: it, tag: t }) => [t.code, t.name.toUpperCase(), t.gw.toFixed(3), t.less.toFixed(3), t.nw.toFixed(3), t.mkg, t.metal, it.stock ?? 0, it.unit ?? '']),
+      );
+    } else {
+      downloadCsv(
+        'Product_Stickers_QR.csv',
+        ['Barcode / Code', 'Company', 'Product Name', 'Pack', 'Batch', 'Expiry', 'Rate', 'Stock', 'Unit'],
+        visible.map(({ item: it, agro: a }) => [a.code, a.company, a.name.toUpperCase(), it.pack ?? '', a.batch, a.exp, a.rate, it.stock ?? 0, it.unit ?? '']),
+      );
+    }
+  }
+
+  topBar.querySelector('.btn-export-csv')?.addEventListener('click', exportQrCsv);
+
   // Bulk print button
   topBar.querySelector('.btn-bulk-print')?.addEventListener('click', () => {
     const visible = getVisible();
@@ -375,6 +399,10 @@ export async function qrManagerScreen(jewelOnly = false) {
     }
     if (k === 'ArrowUp') {
       if (selIdx > 0) { selIdx--; renderList(); }
+      return true;
+    }
+    if (k === 'Alt+X' || k === 'Alt+x') {
+      exportQrCsv();
       return true;
     }
     if (k === 'Alt+P' || k === 'Alt+p') {

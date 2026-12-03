@@ -7,6 +7,7 @@ import { session } from './session.ts';
 
 export interface CompanyRec {
   id: number; name: string; station: string; address1: string; address2: string; gstin: string; state: string;
+  company_code?: string;
   details?: string | Record<string, string>;
 }
 
@@ -68,19 +69,19 @@ export function companyScreen(c?: CompanyRec): Promise<number | null> {
       date_type: DATE_TYPES[0], co_type: CO_TYPES[0], tax_structure: TAX_STRUCT[0], stock_value: STOCK_VALUE[0], inventory: 'Yes',
       fy_from: dmy(`${fy}-04-01`), fy_to: dmy(`${fy + 1}-03-31`), state: 'Chhattisgarh',
       ...det,
-      ...(c ? { name: c.name, branch: c.station, address1: c.address1 ?? '', address2: c.address2 ?? '', gstin: c.gstin ?? '', state: c.state || det.state || '' } : {}),
+      ...(c ? { name: c.name, address1: c.address1 ?? '', address2: c.address2 ?? '', gstin: c.gstin ?? '', state: c.state || det.state || '' } : {}),
     };
     if (c && !det.style_alt) v.style_alt = v.style === STYLES_NEW[0] ? STYLES_ALT[0] : `${v.selection || 'Self'}-Secondary`;
 
     // [left field, right field] per row, top to bottom — matching Marg screenshot
     const L = (k: string, label: string, o: Partial<F> = {}): F => ({ k, label, ...o });
     const rows: [F | null, F | null][] = [
+      [L('company_code', 'Company Code', { ro: true, w: '180px' }), null],
       [L('name', 'Company Name', { star: true, upper: true, w: '620px' }), null],
       [L('address1', 'Address', { star: true, w: '620px' }), null],
       [L('address2', '', { star: true, w: '620px' }), null],
       [L('address3', '', { star: true, w: '620px' }), null],
       [L('phone', 'Phone No.', { star: true, w: '240px' }), null],
-      [L('branch', 'Branch Code', { star: true, upper: true, w: '200px' }), null],
       [L('fax', 'Fax No.', { w: '240px' }), null],
       [L('website', 'Website', { w: '380px' }), null],
       [L('email', 'E-Mail', { w: '380px' }), null],
@@ -142,6 +143,8 @@ export function companyScreen(c?: CompanyRec): Promise<number | null> {
       let val: string;
       if (f.k === 'fy') {
         val = `<span class="cf-v cf-fy"><input data-k="fy_from" value="${esc(v.fy_from)}" class="cf-txt" style="width:125px"${isNew ? '' : ' readonly tabindex="-1"'}> -<input data-k="fy_to" value="${esc(v.fy_to)}" class="cf-txt" style="width:125px"${isNew ? '' : ' readonly tabindex="-1"'}></span>`;
+      } else if (f.k === 'company_code') {
+        val = `<input data-k="company_code" class="cf-txt cf-ro" value="${esc(isNew ? 'Auto (3-digit 100–999)' : (c?.company_code || '—'))}" readonly tabindex="-1" style="width:${f.w || '220px'};font-weight:bold;color:#0f766e;">`;
       } else if (f.k === 'datadir') {
         val = '<span class="cf-v cf-ro">data</span>';
       } else if (f.opts) {
@@ -227,8 +230,8 @@ export function companyScreen(c?: CompanyRec): Promise<number | null> {
     const save = async () => {
       const f = collect();
       const need: [string, string][] = isNew
-        ? [['name', 'Company Name'], ['address1', 'Address'], ['phone', 'Phone No.'], ['branch', 'Branch Code']]
-        : [['name', 'Company Name'], ['branch', 'Branch Code']];
+        ? [['name', 'Company Name'], ['address1', 'Address'], ['phone', 'Phone No.']]
+        : [['name', 'Company Name']];
       const miss = need.find(([k]) => !f[k]);
       if (miss) { toast(`${miss[1]} is required`, true); byKey(miss[0]).focus(); return; }
       for (const k of ['gst_date', ...LICENCES.map(([l]) => `${l}_exp`)]) {
@@ -243,11 +246,11 @@ export function companyScreen(c?: CompanyRec): Promise<number | null> {
       // Alteration's combined Working Style keeps the creation pair in step, and vice versa.
       if (isNew) f.style_alt = f.style === STYLES_NEW[0] ? STYLES_ALT[0] : `${f.selection}-Secondary`;
       else { const s = f.style_alt; f.style = s === STYLES_ALT[0] ? STYLES_NEW[0] : STYLES_NEW[1]; if (s !== STYLES_ALT[0]) f.selection = s.split('-')[0]; }
-      const { name, branch, address1, address2, gstin, state, fy_from: _a, fy_to: _b, ...rest } = f;
+      const { name, address1, address2, gstin, state, fy_from: _a, fy_to: _b, ...rest } = f;
       const details = { ...det, ...rest };
-      const body = { name, station: branch, address1, address2, gstin, state, details, ...(isNew ? { fy_start: fyStart, fy_end: fyEnd } : {}) };
+      const body = { name, station: '', address1, address2, gstin, state, details, ...(isNew ? { fy_start: fyStart, fy_end: fyEnd } : {}) };
       try {
-        if (isNew) { const r = await api<{ id: number }>('/companies', { method: 'POST', body }); toast('Company created'); finish(r.id); }
+        if (isNew) { const r = await api<{ id: number; company_code?: string }>('/companies', { method: 'POST', body }); toast(`Company created${r.company_code ? ` (Code: ${r.company_code})` : ''}`); finish(r.id); }
         else { await api(`/companies/${c!.id}`, { method: 'PUT', body }); toast('Company updated'); finish(c!.id); }
       } catch (e) { toast((e as Error).message, true); }
     };

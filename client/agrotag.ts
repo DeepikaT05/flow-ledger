@@ -159,8 +159,8 @@ export function agroTagOfItem(it: any, co?: any): AgroSticker {
   try { d = JSON.parse(it?.details || '{}'); } catch { }
 
   const compName = co?.name || it?.company_name || 'TAMRAKAR AGROTECH';
-  const station = co?.station || '';
-  const company = station && !compName.includes(station) ? `${compName} ${station}` : compName;
+  const coCode = co?.company_code || '';
+  const company = coCode && !compName.includes(coCode) ? `${compName} ${coCode}` : compName;
 
   const rawName = (it?.name || 'PRODUCT').trim();
   const pack = (it?.pack || d.pack || '').trim();

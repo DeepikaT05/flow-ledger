@@ -197,7 +197,7 @@ export const MENU: MenuItem[] = [
           { label: 'Item Master', hot: 'I', action: 'item.list' },
           { label: 'Item Maping', hot: 'p' },
           '-',
-          { label: 'Store Master', hot: 'S' },
+          { label: 'Store Master', hot: 'S', action: 'store.list' },
           { label: 'Company Master', hot: 'C' },
           { label: 'Salt Master', hot: 'a' },
           { label: 'HSN/SAC Master', hot: 'H', action: 'item.list' },

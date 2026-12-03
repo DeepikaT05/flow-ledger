@@ -2,7 +2,7 @@
 // CONTROL BOX, then "<STORE> : CLOSING STOCK" (DESCRIPTION / PACKING / STOCK / UNIT with the
 // rate & cost panel and Batch Detail), and Enter → the item's register (BILL NO. / DATE /
 // PARTICULARS / RECEIVE / ISSUE / BALANCE). Enter on a bill there opens SALE ALTERATION.
-import { api, esc, toast, h, today, money, openWin, fyStart, confirmBox } from './ui.ts';
+import { api, esc, toast, h, today, money, openWin, fyStart, confirmBox, topWin } from './ui.ts';
 import { margBar, margPop, popList, margAsk } from './margui.ts';
 import { canAction, seeCost, canDelete, NO_DELETE } from './session.ts';
 import { itemForm, type Item } from './masters.ts';
@@ -10,7 +10,12 @@ import { downloadCsv, addExportToMargBar } from './export.ts';
 import { isJewellery } from './jewellery.ts';
 
 /** This edition keeps all stock in one store; MARG lists every store maintained. */
-const STORES = ['MAIN STORE'];
+let STORES = ['MAIN STORE'];
+/** Stores from STORE MASTER (refreshed whenever a store list is shown). */
+async function refreshStores() {
+  const { storeNames } = await import('./storemaster.ts');
+  STORES = await storeNames();
+}
 
 const f2 = (n: unknown) => Number(n ?? 0).toFixed(2);
 const c2 = (n: unknown) => (n == null || !seeCost() ? '****' : f2(n));
@@ -27,7 +32,8 @@ const margin = (rate: number, cost: number | null) => (cost == null || !seeCost(
  * Esc exit. Typing goes into Find ?.
  */
 export function selectStore(): Promise<string[] | null> {
-  return new Promise((resolve) => {
+  return new Promise(async (resolve) => {
+    await refreshStores();
     const w = openWin('SELECT STORE', 'small');
     w.el.classList.add('marg');
     w.el.classList.remove('small');
@@ -93,6 +99,7 @@ export function filteredStockDialog(): Promise<{
   search?: string;
 } | null> {
   return new Promise(async (resolve) => {
+    await refreshStores();
     let companies: string[] = [];
     try {
       const coList = await api<any[]>('/companies');
@@ -302,7 +309,7 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     rowsBox.innerHTML = view.map((it, i) => `<div class="r${i === sel ? ' sel' : ''}" data-i="${i}">
       <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;">
         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(it.name.toUpperCase())}</span>
-        <button type="button" class="btn-item-qr" data-i="${i}" title="Print Barcode / QR Sticker (Alt+P)" style="margin-left:auto;padding:1px 6px;font-size:10px;font-weight:800;background:#0284c7;color:#fff;border:none;border-radius:3px;cursor:pointer;flex-shrink:0;">🖨️ ${isJewel ? 'QR' : 'Sticker'}</button>
+        ${isJewel ? `<button type="button" class="btn-item-qr" data-i="${i}" title="Print QR Tag (Alt+P)" style="margin-left:auto;padding:1px 6px;font-size:10px;font-weight:800;background:#0284c7;color:#fff;border:none;border-radius:3px;cursor:pointer;flex-shrink:0;">🖨️ QR</button>` : ''}
       </span>
       <span>${esc((it.pack ?? '').toUpperCase())}</span><span class="n">${f2(it.mrp)}</span><span class="n">${qty(stockOf(it))}</span><span>${esc(it.unit ?? '')}</span></div>`).join('')
       || '<div class="empty">No items</div>';
@@ -511,11 +518,9 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     }
     if (k === '*') { shortage = !shortage; applyFilter(); return true; }
     if (k === 'Alt+X') { exportExcel(); return true; }
-    if (k === 'Alt+P' || k === 'Alt+p') {
-      if (view[sel]) {
-        import('./jeweltag.ts').then((m) => m.printItemTag(view[sel]));
-        return true;
-      }
+    if ((k === 'Alt+P' || k === 'Alt+p') && view[sel] && isJewel) {
+      import('./jeweltag.ts').then((m) => m.printItemTag(view[sel]));
+      return true;
     }
     if (k === 'Ctrl+P') { printList(); return true; }
     if (k === 'Escape' && findInput.value) {
@@ -562,7 +567,7 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
 /** F4 Options Popup for items: 1 BATCH DETAIL, 2 REGISTER, 3 SEARCH */
 function itemOptionsPopup(it: Item, stores: string[], onSearch: (query: string) => void) {
   const options = [
-    { key: '1', hot: 'B', label: '1  BATCH DETAIL' },
+    { key: '1', hot: 'B', label: '1  BATCH DETAILS' },
     { key: '2', hot: 'R', label: '2  REGISTER' },
     { key: '3', hot: 'S', label: '3  SEARCH' },
   ];
@@ -657,7 +662,8 @@ function itemOptionsPopup(it: Item, stores: string[], onSearch: (query: string) 
 
 /** Full-featured MARG Batch Detail window with F2 New, F3 Edit, and Expiry view */
 async function openBatchDetail(it: Item, stores: string[]) {
-  const rows = await api<any[]>(`/items/${it.id}/batches`);
+  let rows = await api<any[]>(`/items/${it.id}/batches`);
+  const { openBatchStickerPrinting, batchUniqueCode, itemCodeOf } = await import('./batchsticker.ts');
   const total = rows.reduce((s, b) => s + (Number(b.stock) || 0), 0);
 
   const addBatchModal = async (existingBatch?: any) => {
@@ -705,8 +711,16 @@ async function openBatchDetail(it: Item, stores: string[]) {
     }
   };
 
+  let curBatch: any;
+  setTimeout(() => {
+    const bar = topWin()?.el.querySelector('.marg-bar');
+    if (!bar) return;
+    const btn = h('button', { type: 'button', class: 'btn-batch-sticker', tabindex: '-1', title: 'Print Sticker for selected batch(es) [Alt+P / F7]' }, '🖨️ Print Sticker');
+    btn.addEventListener('click', (e) => { e.stopPropagation(); openBatchStickerPrinting(it, rows, curBatch ? [curBatch.id] : []); });
+    (bar.querySelector('.marg-bar-right') ?? bar).prepend(btn);
+  }, 0);
   popList<any>({
-    title: `${it.name.toUpperCase()} ${(it.pack ?? '').toUpperCase()} - BATCH DETAIL`,
+    title: `${it.name.toUpperCase()} ${(it.pack ?? '').toUpperCase()} - BATCH DETAILS`,
     rows,
     search: (r) => r.batch || '',
     width: '1000px',
@@ -714,27 +728,36 @@ async function openBatchDetail(it: Item, stores: string[]) {
     extra: `Total Stock : ${total}`,
     detailCols: 3,
     cols: [
-      { title: 'BATCH', get: (r) => r.batch || '-', width: '22%' },
-      { title: 'STOCK', get: (r) => r.stock, num: true, width: '10%' },
-      { title: 'UNIT', get: (r) => r.unit || it.unit || 'PCS', width: '10%' },
-      { title: 'RATE-A', get: (r) => f2(r.rate), num: true, width: '14%' },
-      { title: 'F.RATE', get: (r) => f2(r.f_rate || r.rate), num: true, width: '14%' },
-      { title: 'M.R.P.', get: (r) => f2(r.mrp), num: true, width: '14%' },
-      { title: 'EXP.', get: (r) => expShort(r.expiry), width: '10%' },
+      { title: 'BATCH', get: (r) => r.batch || '-', width: '17%' },
+      { title: 'UNIQUE NO.', get: (r) => batchUniqueCode(r, it), width: '13%' },
+      { title: 'STOCK', get: (r) => r.stock, num: true, width: '9%' },
+      { title: 'UNIT', get: (r) => r.unit || it.unit || 'PCS', width: '7%' },
+      { title: 'RATE-A', get: (r) => f2(r.rate), num: true, width: '11%' },
+      { title: 'PUR.RATE', get: (r) => c2(r.purchase_rate), num: true, width: '11%' },
+      { title: 'M.R.P.', get: (r) => f2(r.mrp), num: true, width: '11%' },
+      { title: 'EXP.', get: (r) => expShort(r.expiry), width: '8%' },
     ],
-    detail: (r) => !r ? '' : `
+    detail: (r) => { curBatch = r; return !r ? '' : `
       <div>PurRate: <b>${c2(r.purchase_rate)}</b></div><div>M.R.P. &nbsp;: <b>${f2(r.mrp)}</b></div><div>Supp. &nbsp;: <b>${esc(r.supplier ?? '')}</b></div>
       <div>Cost &nbsp;&nbsp;: <b>${c2(r.purchase_rate)}</b></div><div>Rate &nbsp;&nbsp;: <b>${f2(r.rate)}</b></div>
       <div>Invoice: <b>${esc(r.invoice_no ?? '')}</b> &nbsp; Hold: 0</div>
       <div>Margin%: <b></b></div>
       <div>Tax-T-I: <b>${f2(r.gst_rate ?? it.gst_rate)}</b></div>
       <div>Date &nbsp;&nbsp;: <b>${dmy(r.invoice_date ?? '')}</b></div>
-      <div>W/oDeal: <b>${c2(r.purchase_rate)}</b></div><div>F.Rate&nbsp;: <b>${f2(r.f_rate || r.rate)}</b></div><div>Packin&nbsp;: <b>${esc(r.pack ?? it.pack ?? '')}</b></div>`,
-    foot: '<span><b>F2/Ins</b>-New Batch</span><span><b>F3</b>-Edit Batch</span><span><b>F5</b>-Register</span><span><b>Esc</b>-Back</span>',
+      <div>W/oDeal: <b>${c2(r.purchase_rate)}</b></div><div>F.Rate&nbsp;: <b>${f2(r.f_rate || r.rate)}</b></div><div>Packin&nbsp;: <b>${esc(r.pack ?? it.pack ?? '')}</b></div>
+      <div>Item &nbsp;&nbsp;: <b>${esc(it.name.toUpperCase())}</b></div><div>Code &nbsp;&nbsp;: <b>${esc(itemCodeOf(it))}</b></div><div>U.B.No.: <b>${esc(batchUniqueCode(r, it))}</b></div>
+      <div>Barcode: <b>${esc(batchUniqueCode(r, it))}</b></div><div>Mfg.Dt : <b>${esc(r.mfg ?? '-')}</b></div><div>Expiry : <b>${esc(expShort(r.expiry) || '-')}</b></div>`; },
+    foot: '<span><b>Alt+P/F7</b>-Print Sticker</span><span><b>F2/Ins</b>-New Batch</span><span><b>F3</b>-Edit Batch</span><span><b>F5</b>-Register</span><span><b>Esc</b>-Back</span>',
     onKey: (k, cur, popApi) => {
+      if (k === 'Alt+P' || k === 'Alt+p' || k === 'F7') {
+        if (!rows.length) { toast('No batch to print', true); return true; }
+        openBatchStickerPrinting(it, rows, cur ? [cur.id] : []);
+        return true;
+      }
       if (k === 'F2' || k === 'Insert') {
         addBatchModal().then(async () => {
           const fresh = await api<any[]>(`/items/${it.id}/batches`);
+          rows = fresh;
           popApi.setRows(fresh);
         });
         return true;
@@ -742,6 +765,7 @@ async function openBatchDetail(it: Item, stores: string[]) {
       if (k === 'F3' && cur) {
         addBatchModal(cur).then(async () => {
           const fresh = await api<any[]>(`/items/${it.id}/batches`);
+          rows = fresh;
           popApi.setRows(fresh);
         });
         return true;

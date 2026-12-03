@@ -8,6 +8,7 @@ import { margBar, margPop } from './margui.ts';
 import { pickParty } from './sale.ts';
 import { canAction, canDelete, NO_DELETE } from './session.ts';
 import { type Ledger } from './masters.ts';
+import { addExportToMargBar } from './export.ts';
 
 interface Row {
   source: 'BILL' | 'VOUCHER'; source_id: number; vtype: string; type: string; date: string; no: string;
@@ -271,7 +272,7 @@ export async function bookScreen(kind: Kind) {
 
   const w = openWin(title, 'full', '');
   w.el.classList.add('marg');
-  w.setFoot('<span><b>F2</b>-Dt</span><span><b>F4</b>-Nar</span><span><b>F7</b>-T-Format</span><span><b>Enter</b>-Bill / Voucher</span><span><b>Del</b>-Delete</span><span><b>F10/Ctrl+P</b>-Print</span><span><b>Esc</b>-Exit</span>');
+  w.setFoot('<span><b>F2</b>-Dt</span><span><b>F4</b>-Nar</span><span><b>F7</b>-T-Format</span><span><b>Enter</b>-Bill / Voucher</span><span><b>Del</b>-Delete</span><span><b>Alt+X</b>-Export CSV</span><span><b>F10/Ctrl+P</b>-Print</span><span><b>Esc</b>-Exit</span>');
   const screen = h('div', { class: 'db-screen' });
   screen.innerHTML = `
     <div class="db-main">
@@ -287,7 +288,13 @@ export async function bookScreen(kind: Kind) {
       </div>
     </div>
     <div class="db-detail"></div>`;
-  screen.prepend(margBar(title));
+  const exportCsvNow = () => {
+    downloadCsv(`${title.replace(/\s+/g, '_')}_${from}_${to}.csv`, rows);
+    toast('CSV file downloaded');
+  };
+  const bar = margBar(title);
+  addExportToMargBar(bar, { onCsv: exportCsvNow, onPdf: () => printFlow() });
+  screen.prepend(bar);
   w.body.append(screen);
   const rowsBox = screen.querySelector('.db-rows') as HTMLElement;
   let rows: Row[] = [];
@@ -358,7 +365,7 @@ export async function bookScreen(kind: Kind) {
     if (act === 'cancel') return;
     if (opts.fmt === 'T') {
       const tdata = await api<TFormatData>(`/reports/day-book-tformat?from=${from}&to=${to}${ledger ? `&ledger=${ledger.id}` : ''}`);
-      if (act === 'excel') { downloadTFormatCsv(`${title.replace(' ', '_')}_TFormat_${from}_${to}.csv`, tdata); toast('Excel (CSV) file downloaded'); return; }
+      if (act === 'excel') { downloadTFormatCsv(`${title.replace(' ', '_')}_TFormat_${from}_${to}.csv`, tdata); toast('CSV file downloaded'); return; }
       const html = tformatHtml(title, company, from, to, tdata, opts);
       if (act === 'view') {
         const pv = openWin(`View - ${title}`, 'wide', '<span><b>Ctrl+P</b> Print</span><span><b>Esc</b> Close</span>');
@@ -369,7 +376,7 @@ export async function bookScreen(kind: Kind) {
       (await import('./billing.ts')).printHtml(html, 1);
       return;
     }
-    if (act === 'excel') { downloadCsv(`${title.replace(' ', '_')}_${from}_${to}.csv`, rows); toast('Excel (CSV) file downloaded'); return; }
+    if (act === 'excel') { downloadCsv(`${title.replace(' ', '_')}_${from}_${to}.csv`, rows); toast('CSV file downloaded'); return; }
     const html = bookHtml(title, company, from, to, rows, opts);
     if (act === 'view') {
       const pv = openWin(`View - ${title}`, 'wide', '<span><b>Ctrl+P</b> Print</span><span><b>Esc</b> Close</span>');
@@ -429,6 +436,7 @@ export async function bookScreen(kind: Kind) {
     }
     if (k === 'F4') { showNarr = !showNarr; draw(); return true; }
     if (k === 'F7') { showTFormat(); return true; }
+    if (k === 'Alt+X') { exportCsvNow(); return true; }
     if (k === 'F10' || k === 'Ctrl+P') { printFlow(); return true; }
     if (k === 'Enter' && rows[sel]) { open(rows[sel]); return true; }
     if (k === 'Delete' && rows[sel]) { remove(rows[sel]); return true; }
