@@ -662,12 +662,7 @@ function itemOptionsPopup(it: Item, stores: string[], onSearch: (query: string) 
 
 /** Full-featured MARG Batch Detail window with F2 New, F3 Edit, and Expiry view */
 async function openBatchDetail(it: Item, stores: string[]) {
-  const [batchesRes, co] = await Promise.all([
-    api<any[]>(`/items/${it.id}/batches`),
-    api<any>('/company').catch(() => ({})),
-  ]);
-  let rows = batchesRes;
-  const jewel = isJewellery(co?.business_type);
+  let rows = await api<any[]>(`/items/${it.id}/batches`);
   const { openBatchStickerPrinting, batchUniqueCode, itemCodeOf } = await import('./batchsticker.ts');
   const total = rows.reduce((s, b) => s + (Number(b.stock) || 0), 0);
 
@@ -720,16 +715,11 @@ async function openBatchDetail(it: Item, stores: string[]) {
   setTimeout(() => {
     const bar = topWin()?.el.querySelector('.marg-bar');
     if (!bar) return;
-    const btn = h('button', {
-      type: 'button',
-      class: 'btn-batch-sticker',
-      tabindex: '-1',
-      title: `${jewel ? 'Label / QR Print' : 'QR Print'} for selected batch(es) [Enter / P / Alt+P / F7]`,
-    }, jewel ? '🖨️ Label / QR Print' : '🖨️ QR Print');
+    const btn = h('button', { type: 'button', class: 'btn-batch-sticker', tabindex: '-1', title: 'Print Sticker for selected batch(es) [Alt+P / F7]' }, '🖨️ Print Sticker');
     btn.addEventListener('click', (e) => { e.stopPropagation(); openBatchStickerPrinting(it, rows, curBatch ? [curBatch.id] : []); });
     (bar.querySelector('.marg-bar-right') ?? bar).prepend(btn);
   }, 0);
-  const chosen = await popList<any>({
+  popList<any>({
     title: `${it.name.toUpperCase()} ${(it.pack ?? '').toUpperCase()} - BATCH DETAILS`,
     rows,
     search: (r) => r.batch || '',
@@ -757,9 +747,13 @@ async function openBatchDetail(it: Item, stores: string[]) {
       <div>W/oDeal: <b>${c2(r.purchase_rate)}</b></div><div>F.Rate&nbsp;: <b>${f2(r.f_rate || r.rate)}</b></div><div>Packin&nbsp;: <b>${esc(r.pack ?? it.pack ?? '')}</b></div>
       <div>Item &nbsp;&nbsp;: <b>${esc(it.name.toUpperCase())}</b></div><div>Code &nbsp;&nbsp;: <b>${esc(itemCodeOf(it))}</b></div><div>U.B.No.: <b>${esc(batchUniqueCode(r, it))}</b></div>
       <div>Barcode: <b>${esc(batchUniqueCode(r, it))}</b></div><div>Mfg.Dt : <b>${esc(r.mfg ?? '-')}</b></div><div>Expiry : <b>${esc(expShort(r.expiry) || '-')}</b></div>`; },
-    foot: `<span><b>Enter/P/Alt+P</b>-${jewel ? 'Label / QR Print' : 'QR Print'}</span><span><b>F2/Ins</b>-New Batch</span><span><b>F3</b>-Edit Batch</span><span><b>F5</b>-Register</span><span><b>Esc</b>-Back</span>`,
+    foot: '<span><b>Enter</b>-Batch Register / Print</span><span><b>Alt+P/F7</b>-Print Sticker</span><span><b>F2/Ins</b>-New Batch</span><span><b>F3</b>-Edit Batch</span><span><b>F5</b>-Register</span><span><b>Esc</b>-Back</span>',
     onKey: (k, cur, popApi) => {
-      if (k === 'Enter' || k === 'P' || k === 'p' || k === 'Alt+P' || k === 'Alt+p' || k === 'F7') {
+      if (k === 'Enter' && cur) {
+        openBatchRegisterDialog(it, rows, cur, stores);
+        return true;
+      }
+      if (k === 'Alt+P' || k === 'Alt+p' || k === 'F7') {
         if (!rows.length) { toast('No batch to print', true); return true; }
         openBatchStickerPrinting(it, rows, cur ? [cur.id] : []);
         return true;
@@ -788,9 +782,112 @@ async function openBatchDetail(it: Item, stores: string[]) {
       return false;
     },
   });
-  if (chosen) {
-    openBatchStickerPrinting(it, rows, [chosen.id]);
-  }
+}
+
+/** Separate Batch Details / Batch Register dialog (Screenshot 2): Date From, Upto, View, Print (opens Screenshot 4), Cancel. */
+function openBatchRegisterDialog(it: Item, batches: any[], cur: any, stores: string[]) {
+  import('./batchsticker.ts').then(({ openBatchStickerPrinting, batchUniqueCode }) => {
+    const p = margPop('BATCH REGISTER', '<span><b>Enter</b>-Next</span><span><b>V</b>-View</span><span><b>P</b>-Print QR/Label</span><span><b>Esc</b>-Cancel</span>', '460px');
+    const box = h('div', { style: 'padding:16px 22px;background:#e8f0f6;font-family:Tahoma,Arial,sans-serif;font-size:14px;' });
+    box.innerHTML = `
+      <div style="font-size:12px;font-weight:700;color:#0f4c5c;margin-bottom:10px;border-bottom:1px solid #cbd5e1;padding-bottom:6px;">
+        BATCH: <b>${esc(cur.batch || '-')}</b> &nbsp;&middot;&nbsp; U.B.NO: <b>${esc(batchUniqueCode(cur, it))}</b> &nbsp;&middot;&nbsp; STOCK: <b>${Number(cur.stock) || 0}</b>
+      </div>
+      <div style="display:grid;grid-template-columns:110px 1fr;gap:8px 10px;align-items:center;margin-bottom:16px;">
+        <label style="font-weight:700;text-align:right;">Date From :</label>
+        <input data-f="from" value="${dmy(fyStart())}" style="width:140px;font-family:'Courier New',monospace;font-size:15px;font-weight:700;padding:3px 6px;border:1px solid #64748b;background:#fff;">
+        <label style="font-weight:700;text-align:right;">Upto :</label>
+        <input data-f="to" value="${dmy(today())}" style="width:140px;font-family:'Courier New',monospace;font-size:15px;font-weight:700;padding:3px 6px;border:1px solid #64748b;background:#fff;">
+      </div>
+      <div style="display:flex;justify-content:center;gap:12px;">
+        <button type="button" data-a="view" style="min-width:86px;padding:5px 14px;font-weight:700;cursor:pointer;"><u>V</u>iew</button>
+        <button type="button" data-a="print" style="min-width:86px;padding:5px 14px;font-weight:700;cursor:pointer;"><u>P</u>rint</button>
+        <button type="button" data-a="cancel" style="min-width:86px;padding:5px 14px;font-weight:700;cursor:pointer;"><u>C</u>ancel</button>
+      </div>`;
+    p.body.append(box);
+    const fields = [...box.querySelectorAll('input, button')] as HTMLElement[];
+    const act = (a: string) => {
+      if (a === 'cancel') { p.close(); return; }
+      if (a === 'print') {
+        p.close();
+        openBatchStickerPrinting(it, batches, [cur.id]);
+        return;
+      }
+      const from = isoOf((fields[0] as HTMLInputElement).value);
+      const upto = isoOf((fields[1] as HTMLInputElement).value);
+      if (!from || !upto) { toast('Enter dates as DD-MM-YYYY', true); fields[0].focus(); return; }
+      if (from > upto) { toast('Date From is after Upto date', true); fields[0].focus(); return; }
+      p.close();
+      itemRegister(it, stores, from, upto);
+    };
+    box.querySelectorAll<HTMLButtonElement>('button').forEach((b) => b.addEventListener('click', () => act(b.dataset.a!)));
+    (fields[0] as HTMLInputElement).focus();
+    (fields[0] as HTMLInputElement).select();
+    p.onKey = (_e, k) => {
+      const el = document.activeElement as HTMLElement;
+      const i = fields.indexOf(el);
+      if (k === 'Escape') { p.close(); return true; }
+      if (el instanceof HTMLButtonElement) {
+        if (k === 'ArrowRight' || k === 'Tab') { fields[Math.min(fields.length - 1, i + 1)].focus(); return true; }
+        if (k === 'ArrowLeft' || k === 'Shift+Tab') { fields[Math.max(2, i - 1)].focus(); return true; }
+        if (k === 'Enter') { act(el.dataset.a!); return true; }
+      } else if (k === 'Enter' || k === 'Tab') {
+        fields[i + 1]?.focus();
+        (fields[i + 1] as HTMLInputElement)?.select?.();
+        return true;
+      }
+      if (!(el instanceof HTMLInputElement)) {
+        if (k === 'V' || k === 'v') { act('view'); return true; }
+        if (k === 'P' || k === 'p') { act('print'); return true; }
+        if (k === 'C' || k === 'c') { act('cancel'); return true; }
+      }
+      return false;
+    };
+  });
+}
+
+/** Existing Stock Register Printing dialog (Screenshot 3). */
+function openStockRegisterPrintDialog(onPrint: () => void) {
+  const p = margPop('STOCK REGISTER PRINTING', '<span><b>Enter</b>-Next</span><span><b>Esc</b>-Cancel</span>', '420px');
+  const box = h('div', { style: 'padding:12px 18px;background:#e8f0f6;font-family:Tahoma,Arial,sans-serif;font-size:13px;' });
+  const row = (lbl: string, k: string, opts: string[]) =>
+    `<div style="display:grid;grid-template-columns:105px 14px 1fr;align-items:center;margin-bottom:5px;">
+      <span style="font-weight:700;">${lbl}</span><span style="font-weight:700;">:</span>
+      <select data-k="${k}" style="width:150px;padding:2px 4px;font-size:13px;">${opts.map((o) => `<option>${o}</option>`).join('')}</select>
+    </div>`;
+  box.innerHTML = `
+    ${row('Batch', 'batch', ['With Batch', 'Without Batch'])}
+    ${row('St.Less', 'stless', ['Yes', 'No'])}
+    ${row('Address', 'address', ['W/o Address', 'With Address'])}
+    ${row('Print', 'print_val', ['With Value', 'Without Value'])}
+    ${row('Paper', 'paper', ['80', 'A4', '132'])}
+    ${row('Report', 'report_cont', ['Continue', 'Page Break'])}
+    ${row('Qty+Free', 'qty_free', ['Merge', 'Separate'])}
+    ${row('Party', 'party', ['No', 'Yes'])}
+    ${row('Report', 'report_mode', ['1 View', '2 Print'])}
+    <div style="display:flex;justify-content:center;gap:14px;margin-top:12px;">
+      <button type="button" data-a="ok" style="min-width:82px;padding:4px 14px;font-weight:700;cursor:pointer;">Ok</button>
+      <button type="button" data-a="cancel" style="min-width:82px;padding:4px 14px;font-weight:700;cursor:pointer;">Cancel</button>
+    </div>`;
+  p.body.append(box);
+  const els = [...box.querySelectorAll('select, button')] as HTMLElement[];
+  els[0]?.focus();
+  box.querySelector('[data-a="ok"]')?.addEventListener('click', () => { p.close(); onPrint(); });
+  box.querySelector('[data-a="cancel"]')?.addEventListener('click', () => p.close());
+  p.onKey = (_e, k) => {
+    const el = document.activeElement as HTMLElement;
+    const i = els.indexOf(el);
+    if (k === 'Escape') { p.close(); return true; }
+    if (el instanceof HTMLButtonElement) {
+      if (k === 'ArrowRight' || k === 'Tab') { els[Math.min(els.length - 1, i + 1)].focus(); return true; }
+      if (k === 'ArrowLeft') { els[Math.max(els.length - 2, i - 1)].focus(); return true; }
+      if (k === 'Enter') { el.click(); return true; }
+    } else if (k === 'Enter' || k === 'Tab') {
+      els[Math.min(els.length - 1, i + 1)]?.focus();
+      return true;
+    }
+    return false;
+  };
 }
 
 // ------------------------------------------------------------------ ITEM REGISTER & MULTI-VIEW (Daily, Monthly, Weekly, Summary)
@@ -1306,7 +1403,7 @@ export async function itemView(
       return true;
     }
     if (k === 'Alt+X') { exportExcel(); return true; }
-    if (k === 'Alt+P' || k === 'Ctrl+P') { print(); return true; }
+    if (k === 'Alt+P' || k === 'Ctrl+P') { openStockRegisterPrintDialog(() => print()); return true; }
     return false;
   };
 
