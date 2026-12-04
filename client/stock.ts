@@ -642,7 +642,12 @@ function itemOptionsPopup(it: Item, stores: string[], onSearch: (query: string) 
 
 /** Full-featured MARG Batch Detail window with F2 New, F3 Edit, and Expiry view */
 async function openBatchDetail(it: Item, stores: string[]) {
-  let rows = await api<any[]>(`/items/${it.id}/batches`);
+  const [batchesRes, co] = await Promise.all([
+    api<any[]>(`/items/${it.id}/batches`),
+    api<any>('/company').catch(() => ({})),
+  ]);
+  let rows = batchesRes;
+  const jewel = isJewellery(co?.business_type);
   const { openBatchStickerPrinting, batchUniqueCode, itemCodeOf } = await import('./batchsticker.ts');
   const total = rows.reduce((s, b) => s + (Number(b.stock) || 0), 0);
 
@@ -695,11 +700,16 @@ async function openBatchDetail(it: Item, stores: string[]) {
   setTimeout(() => {
     const bar = topWin()?.el.querySelector('.marg-bar');
     if (!bar) return;
-    const btn = h('button', { type: 'button', class: 'btn-batch-sticker', tabindex: '-1', title: 'Print Sticker for selected batch(es) [Alt+P / F7]' }, '🖨️ Print Sticker');
+    const btn = h('button', {
+      type: 'button',
+      class: 'btn-batch-sticker',
+      tabindex: '-1',
+      title: `${jewel ? 'Label / QR Print' : 'QR Print'} for selected batch(es) [Enter / P / Alt+P / F7]`,
+    }, jewel ? '🖨️ Label / QR Print' : '🖨️ QR Print');
     btn.addEventListener('click', (e) => { e.stopPropagation(); openBatchStickerPrinting(it, rows, curBatch ? [curBatch.id] : []); });
     (bar.querySelector('.marg-bar-right') ?? bar).prepend(btn);
   }, 0);
-  popList<any>({
+  const chosen = await popList<any>({
     title: `${it.name.toUpperCase()} ${(it.pack ?? '').toUpperCase()} - BATCH DETAILS`,
     rows,
     search: (r) => r.batch || '',
@@ -727,9 +737,9 @@ async function openBatchDetail(it: Item, stores: string[]) {
       <div>W/oDeal: <b>${c2(r.purchase_rate)}</b></div><div>F.Rate&nbsp;: <b>${f2(r.f_rate || r.rate)}</b></div><div>Packin&nbsp;: <b>${esc(r.pack ?? it.pack ?? '')}</b></div>
       <div>Item &nbsp;&nbsp;: <b>${esc(it.name.toUpperCase())}</b></div><div>Code &nbsp;&nbsp;: <b>${esc(itemCodeOf(it))}</b></div><div>U.B.No.: <b>${esc(batchUniqueCode(r, it))}</b></div>
       <div>Barcode: <b>${esc(batchUniqueCode(r, it))}</b></div><div>Mfg.Dt : <b>${esc(r.mfg ?? '-')}</b></div><div>Expiry : <b>${esc(expShort(r.expiry) || '-')}</b></div>`; },
-    foot: '<span><b>Alt+P/F7</b>-Print Sticker</span><span><b>F2/Ins</b>-New Batch</span><span><b>F3</b>-Edit Batch</span><span><b>F5</b>-Register</span><span><b>Esc</b>-Back</span>',
+    foot: `<span><b>Enter/P/Alt+P</b>-${jewel ? 'Label / QR Print' : 'QR Print'}</span><span><b>F2/Ins</b>-New Batch</span><span><b>F3</b>-Edit Batch</span><span><b>F5</b>-Register</span><span><b>Esc</b>-Back</span>`,
     onKey: (k, cur, popApi) => {
-      if (k === 'Alt+P' || k === 'Alt+p' || k === 'F7') {
+      if (k === 'Enter' || k === 'P' || k === 'p' || k === 'Alt+P' || k === 'Alt+p' || k === 'F7') {
         if (!rows.length) { toast('No batch to print', true); return true; }
         openBatchStickerPrinting(it, rows, cur ? [cur.id] : []);
         return true;
@@ -758,6 +768,9 @@ async function openBatchDetail(it: Item, stores: string[]) {
       return false;
     },
   });
+  if (chosen) {
+    openBatchStickerPrinting(it, rows, [chosen.id]);
+  }
 }
 
 // ------------------------------------------------------------------ ITEM REGISTER & MULTI-VIEW (Daily, Monthly, Weekly, Summary)
