@@ -558,6 +558,7 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
       balancing_method: det.balancing_method ?? 'Bill by Bill',
       opening: cur.opening != null ? Number(cur.opening).toFixed(2) : '0.00',
       opening_type: cur.opening_type ?? 'Dr',
+      default_selling_rate: (cur.default_selling_rate === 'A' || cur.default_selling_rate === 'B') ? cur.default_selling_rate : '',
       credit_limit: cur.credit_limit != null ? String(cur.credit_limit) : '0',
       credit_limit_bills: det.credit_limit_bills ?? '0',
       due_days: det.due_days ?? '0',
@@ -699,6 +700,10 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
                 <span class="lf-sub" style="margin-left:12px">Due Days:</span>
                 ${txt('due_days', '60px')}
               </div>
+            </div>
+            <div class="lf-row">
+              <span class="lf-l">Default Selling Rate</span><span class="lf-c">:</span>
+              <span class="lf-v"><select data-k="default_selling_rate" style="width:150px"${ro ? ' disabled' : ''}><option value=""${!v.default_selling_rate ? ' selected' : ''}>Default (Item Rate)</option><option value="A"${v.default_selling_rate === 'A' ? ' selected' : ''}>Rate A</option><option value="B"${v.default_selling_rate === 'B' ? ' selected' : ''}>Rate B</option></select></span>
             </div>
             <div class="lf-row">
               <span class="lf-l">Mail to</span><span class="lf-c">:</span>
@@ -1069,6 +1074,7 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
         opening_type: out.opening_type === 'Cr' ? 'Cr' : 'Dr',
         credit_limit: Number(out.credit_limit !== undefined ? out.credit_limit : cur.credit_limit) || 0,
         account_no: out.account_no ?? '',
+        default_selling_rate: out.default_selling_rate ?? '',
       };
 
       const details: Record<string, string> = {
@@ -1402,6 +1408,10 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
                 <input data-k="opening" class="lf-num" value="${esc(v.opening)}" autocomplete="off" style="width:110px;text-align:right" readonly tabindex="-1">
                 ${sel('opening_type', ['Dr', 'Cr'], '56px')}
               </span>
+            </div>
+            <div class="lf-row">
+              <span class="lf-l">Default Selling Rate</span><span class="lf-c">:</span>
+              <span class="lf-v"><select data-k="default_selling_rate" style="width:150px"><option value=""${!v.default_selling_rate ? ' selected' : ''}>Default (Item Rate)</option><option value="A"${v.default_selling_rate === 'A' ? ' selected' : ''}>Rate A</option><option value="B"${v.default_selling_rate === 'B' ? ' selected' : ''}>Rate B</option></select></span>
             </div>
             <div class="lf-row">
               <span class="lf-l">Mail to</span><span class="lf-c">:</span>
@@ -2289,6 +2299,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
         opening_type: out.opening_type === 'Cr' ? 'Cr' : 'Dr',
         credit_limit: Number(out.credit_limit !== undefined ? out.credit_limit : existing?.credit_limit) || 0,
         account_no: out.account_no ?? '',
+        default_selling_rate: out.default_selling_rate ?? '',
       };
 
       const details: Record<string, string> = {

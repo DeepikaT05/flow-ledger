@@ -535,6 +535,10 @@ function ledgerDetails(b: Row, old = '{}'): string {
   }
   return JSON.stringify(base);
 }
+const normSellingRate = (v: unknown) => {
+  const s = String(v ?? '').trim().toUpperCase();
+  return s === 'A' || s === 'B' ? s : '';
+};
 function ledgerArgs(b: Row): SQLInputValue[] {
   return [
     String(b.name ?? '').trim(),
@@ -548,6 +552,7 @@ function ledgerArgs(b: Row): SQLInputValue[] {
     b.opening_type === 'Cr' ? 'Cr' : 'Dr',
     num(b.credit_limit),
     String(b.account_no ?? '').trim(),
+    normSellingRate(b.default_selling_rate),
   ] as SQLInputValue[];
 }
 app.post('/api/ledgers', h((req) => {
@@ -565,8 +570,8 @@ app.post('/api/ledgers', h((req) => {
   const det = ledgerDetails(req.body);
   const a = authOf(req);
   const { result: id, codes } = createLedgerAtomic(companyId, db, (c) => {
-    const r = db.prepare(`INSERT INTO ledgers (name,group_id,address,city,phone,gstin,state,opening,opening_type,credit_limit,account_no,details,company_id,ledger_code,unique_ledger_code,approval_status,created_by,created_by_name,created_at,approval_remarks)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Pending Approval',?,?,datetime('now','localtime'),'')`)
+    const r = db.prepare(`INSERT INTO ledgers (name,group_id,address,city,phone,gstin,state,opening,opening_type,credit_limit,account_no,default_selling_rate,details,company_id,ledger_code,unique_ledger_code,approval_status,created_by,created_by_name,created_at,approval_remarks)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Pending Approval',?,?,datetime('now','localtime'),'')`)
       .run(...args, det, c.company_id, c.ledger_code, c.unique_ledger_code, a.userId, a.name);
     const lid = Number(r.lastInsertRowid);
     const ctx = activeYearContext(db, a.yearId);
@@ -611,12 +616,13 @@ app.put('/api/ledgers/:id', h((req) => {
     opening_type: hasCarriedOpening ? cur.opening_type : (req.body.opening_type !== undefined ? req.body.opening_type : (cur.opening_type ?? 'Dr')),
     credit_limit: req.body.credit_limit !== undefined ? req.body.credit_limit : (cur.credit_limit ?? 0),
     account_no: req.body.account_no !== undefined ? req.body.account_no : (cur.account_no ?? ''),
+    default_selling_rate: req.body.default_selling_rate !== undefined ? req.body.default_selling_rate : (cur.default_selling_rate ?? ''),
   };
   const details = ledgerDetails(req.body, (cur.details as string) || '{}');
   const resubmit = cur.approval_status === 'Changes Requested';
   targetDb.exec('BEGIN IMMEDIATE');
   try {
-    targetDb.prepare(`UPDATE ledgers SET name=?,group_id=?,address=?,city=?,phone=?,gstin=?,state=?,opening=?,opening_type=?,credit_limit=?,account_no=?,details=?
+    targetDb.prepare(`UPDATE ledgers SET name=?,group_id=?,address=?,city=?,phone=?,gstin=?,state=?,opening=?,opening_type=?,credit_limit=?,account_no=?,default_selling_rate=?,details=?
       ${resubmit ? ", approval_status='Pending Approval', approval_remarks='Resubmitted after requested changes'" : ''}
       WHERE id=?`).run(...ledgerArgs(merged), details, req.params.id);
     if (resubmit) {
@@ -826,8 +832,12 @@ app.get('/api/items/:id/stock-register', h((req) => {
 }));
 app.get('/api/items/:id', h((req) => db.prepare(`${STOCK_SQL} WHERE i.id=?`).get(req.params.id)));
 function itemArgs(b: Row): SQLInputValue[] {
+  const rateA = b.rate_a !== undefined && b.rate_a !== '' ? num(b.rate_a) : num(b.sale_rate);
+  const detB = (b.details && typeof b.details === 'object') ? (b.details as Record<string, unknown>).rate_b : undefined;
+  const rateB = b.rate_b !== undefined && b.rate_b !== '' ? num(b.rate_b) : num(detB);
+  if (rateA < 0 || rateB < 0) throw new Error('Item Rate A and Rate B must be non-negative numbers');
   return [String(b.name ?? '').trim(), b.company ?? '', b.unit || 'PCS', String(b.pack ?? '').trim(), b.hsn ?? '', num(b.gst_rate), num(b.mrp),
-    num(b.sale_rate), num(b.purchase_rate), num(b.opening_stock), num(b.min_stock), num(b.reorder_qty), String(b.expiry ?? ''), String(b.batch ?? '').toUpperCase()] as SQLInputValue[];
+    rateA, rateA, rateB, num(b.purchase_rate), num(b.opening_stock), num(b.min_stock), num(b.reorder_qty), String(b.expiry ?? ''), String(b.batch ?? '').toUpperCase()] as SQLInputValue[];
 }
 /** NEW PRODUCT's extra fields: short strings merged over the stored ones. */
 function itemDetails(b: Row, old = '{}'): string {
@@ -849,8 +859,8 @@ function checkItemUnique(b: Row, id?: unknown) {
 }
 app.post('/api/items', h((req) => {
   checkItemUnique(req.body ?? {});
-  const r = db.prepare(`INSERT INTO items (name,company,unit,pack,hsn,gst_rate,mrp,sale_rate,purchase_rate,opening_stock,min_stock,reorder_qty,expiry,batch,details)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...itemArgs(req.body), itemDetails(req.body));
+  const r = db.prepare(`INSERT INTO items (name,company,unit,pack,hsn,gst_rate,mrp,sale_rate,rate_a,rate_b,purchase_rate,opening_stock,min_stock,reorder_qty,expiry,batch,details)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...itemArgs(req.body), itemDetails(req.body));
   const itemId = Number(r.lastInsertRowid);
   const openQty = num(req.body?.opening_stock);
   const exp = String(req.body?.expiry ?? '');
@@ -890,7 +900,7 @@ app.put('/api/items/:id', h((req) => {
     body.purchase_rate = (db.prepare('SELECT purchase_rate FROM items WHERE id=?').get(req.params.id) as { purchase_rate: number } | undefined)?.purchase_rate ?? 0;
   }
   const old = (db.prepare('SELECT details FROM items WHERE id=?').get(req.params.id) as { details: string } | undefined)?.details;
-  db.prepare(`UPDATE items SET name=?,company=?,unit=?,pack=?,hsn=?,gst_rate=?,mrp=?,sale_rate=?,purchase_rate=?,
+  db.prepare(`UPDATE items SET name=?,company=?,unit=?,pack=?,hsn=?,gst_rate=?,mrp=?,sale_rate=?,rate_a=?,rate_b=?,purchase_rate=?,
     opening_stock=?,min_stock=?,reorder_qty=?,expiry=?,batch=?,details=? WHERE id=?`).run(...itemArgs(body), itemDetails(body, old), req.params.id);
 
   const itemId = Number(req.params.id);
@@ -927,7 +937,12 @@ app.put('/api/items/:id/rates', h((req) => tx(() => {
   if (!it) throw new Error('Item not found');
   // A role that saw the purchase rate masked keeps the stored one.
   const pr = can(authOf(req), 'feature.view_cost') && b.purchase_rate != null ? num(b.purchase_rate) : it.purchase_rate;
-  db.prepare('UPDATE items SET mrp=?, sale_rate=?, purchase_rate=? WHERE id=?').run(num(b.mrp), num(b.sale_rate), pr, req.params.id);
+  const rateA = b.rate_a !== undefined ? num(b.rate_a) : num(b.sale_rate);
+  if (b.rate_b !== undefined) {
+    db.prepare('UPDATE items SET mrp=?, sale_rate=?, rate_a=?, rate_b=?, purchase_rate=? WHERE id=?').run(num(b.mrp), rateA, rateA, num(b.rate_b), pr, req.params.id);
+  } else {
+    db.prepare('UPDATE items SET mrp=?, sale_rate=?, rate_a=?, purchase_rate=? WHERE id=?').run(num(b.mrp), rateA, rateA, pr, req.params.id);
+  }
   // Billing reads the batch's rate on the same basis as the item's Rate-A, so they stay in step.
   const n = b.batches ? db.prepare('UPDATE batches SET mrp=?, rate=?, purchase_rate=? WHERE item_id=?').run(num(b.mrp), num(b.sale_rate), pr, req.params.id).changes : 0;
   return { ok: true, batches: Number(n) };

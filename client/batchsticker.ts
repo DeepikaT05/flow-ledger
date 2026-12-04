@@ -6,6 +6,8 @@
 import { esc, openWin, toast, api } from './ui.ts';
 import { margBar } from './margui.ts';
 import { barcode128Svg } from './jeweltag.ts';
+import { agroQrSvg, encodeAgroQr } from './agrotag.ts';
+import { isJewellery } from './jewellery.ts';
 import type { Item } from './masters.ts';
 
 export interface StickerBatch {
@@ -13,12 +15,20 @@ export interface StickerBatch {
   purchase_rate?: number; stock?: number; pack?: string; supplier?: string; invoice_no?: string; invoice_date?: string; mfg?: string;
 }
 
-type FieldKey = 'company' | 'name' | 'code' | 'batch' | 'unique' | 'mrp' | 'sale' | 'mfg' | 'exp' | 'pack' | 'custom' | 'barcode';
-const FIELDS: { k: FieldKey; label: string }[] = [
+type FieldKey = 'company' | 'name' | 'code' | 'batch' | 'unique' | 'mrp' | 'sale' | 'mfg' | 'exp' | 'pack' | 'custom' | 'barcode'
+  | 'netWt' | 'grossWt' | 'purity' | 'metal' | 'making' | 'stone';
+const AGRO_FIELDS: { k: FieldKey; label: string }[] = [
   { k: 'company', label: 'Company Name' }, { k: 'name', label: 'Item Name' }, { k: 'pack', label: 'Packing' },
   { k: 'code', label: 'Item Code' }, { k: 'batch', label: 'Batch No.' }, { k: 'unique', label: 'Unique Batch No.' },
   { k: 'mrp', label: 'M.R.P.' }, { k: 'sale', label: 'Sale Price' }, { k: 'mfg', label: 'Mfg. Date' },
-  { k: 'exp', label: 'Expiry Date' }, { k: 'custom', label: 'Custom Text' }, { k: 'barcode', label: 'Barcode' },
+  { k: 'exp', label: 'Expiry Date' }, { k: 'custom', label: 'Custom Text' }, { k: 'barcode', label: 'QR / Barcode' },
+];
+const JEWEL_FIELDS: { k: FieldKey; label: string }[] = [
+  { k: 'company', label: 'Company Name' }, { k: 'name', label: 'Item Name' }, { k: 'code', label: 'Item Code' },
+  { k: 'batch', label: 'Batch No.' }, { k: 'unique', label: 'Unique Batch No.' }, { k: 'mrp', label: 'M.R.P.' },
+  { k: 'netWt', label: 'Net Weight' }, { k: 'grossWt', label: 'Gross Weight' }, { k: 'purity', label: 'Purity' },
+  { k: 'metal', label: 'Metal Type' }, { k: 'making', label: 'Making Charges' }, { k: 'stone', label: 'Stone Details' },
+  { k: 'custom', label: 'Custom Text' }, { k: 'barcode', label: 'QR & Barcode' },
 ];
 
 interface Layout {
@@ -27,6 +37,7 @@ interface Layout {
   width: number; height: number;            // mm, one sticker
   font: number;                             // pt
   align: 'left' | 'center' | 'right';
+  codeType: 'qr' | 'barcode' | 'both';
   bcHeight: number;                         // mm
   bcWidth: number;                          // % of sticker width
   bcPos: 'bottom' | 'top' | 'right';
@@ -35,21 +46,39 @@ interface Layout {
   gap: number;                              // mm between stickers
   perRow: number; rowsPerPage: number;
 }
-const LS_KEY = 'fl.stickerLayout.v1';
-const DEFAULT: Layout = {
-  fields: { company: true, name: true, pack: true, code: false, batch: true, unique: true, mrp: true, sale: true, mfg: false, exp: true, custom: false, barcode: true },
+const DEFAULT_AGRO: Layout = {
+  fields: {
+    company: true, name: true, pack: true, code: false, batch: true, unique: true, mrp: true, sale: true,
+    mfg: false, exp: true, custom: false, barcode: true,
+    netWt: false, grossWt: false, purity: false, metal: false, making: false, stone: false,
+  },
   customText: '', companyText: '',
-  width: 50, height: 25, font: 7, align: 'left', bcHeight: 7, bcWidth: 90, bcPos: 'bottom',
+  width: 50, height: 25, font: 7, align: 'left', codeType: 'qr', bcHeight: 13, bcWidth: 90, bcPos: 'right',
   margin: 1.2, pageMargin: 0, gap: 2, perRow: 2, rowsPerPage: 1,
 };
-function loadLayout(): Layout {
+const DEFAULT_JEWEL: Layout = {
+  fields: {
+    company: true, name: true, pack: false, code: true, batch: true, unique: true, mrp: true, sale: false,
+    mfg: false, exp: false, custom: false, barcode: true,
+    netWt: true, grossWt: true, purity: true, metal: true, making: true, stone: true,
+  },
+  customText: '', companyText: '',
+  width: 50, height: 25, font: 6.5, align: 'left', codeType: 'both', bcHeight: 11, bcWidth: 90, bcPos: 'right',
+  margin: 1.0, pageMargin: 0, gap: 2, perRow: 2, rowsPerPage: 1,
+};
+function loadLayout(jewel: boolean): Layout {
+  const key = jewel ? 'fl.jewelStickerLayout.v1' : 'fl.stickerLayout.v2';
+  const def = jewel ? DEFAULT_JEWEL : DEFAULT_AGRO;
   try {
-    const x = JSON.parse(localStorage.getItem(LS_KEY) || 'null');
-    if (x) return { ...DEFAULT, ...x, fields: { ...DEFAULT.fields, ...(x.fields || {}) } };
+    const x = JSON.parse(localStorage.getItem(key) || 'null');
+    if (x) return { ...def, ...x, fields: { ...def.fields, ...(x.fields || {}) } };
   } catch { /* ignore */ }
-  return { ...DEFAULT, fields: { ...DEFAULT.fields } };
+  return { ...def, fields: { ...def.fields } };
 }
-const saveLayout = (l: Layout) => { try { localStorage.setItem(LS_KEY, JSON.stringify(l)); } catch { /* ignore */ } };
+const saveLayout = (l: Layout, jewel: boolean) => {
+  const key = jewel ? 'fl.jewelStickerLayout.v1' : 'fl.stickerLayout.v2';
+  try { localStorage.setItem(key, JSON.stringify(l)); } catch { /* ignore */ }
+};
 
 const f2 = (n: unknown) => (Number(n) || 0).toFixed(2);
 const expMY = (d?: string) => {
@@ -68,8 +97,13 @@ export function batchUniqueCode(b: StickerBatch, it: Item): string {
   return String((it as any).barcode || itemDet(it).barcode || itemCodeOf(it)).toUpperCase();
 }
 
-interface StickerData { company: string; name: string; pack: string; code: string; batch: string; unique: string; mrp: string; sale: string; mfg: string; exp: string; custom: string }
+interface StickerData {
+  company: string; name: string; pack: string; code: string; batch: string; unique: string;
+  mrp: string; sale: string; mfg: string; exp: string; custom: string;
+  netWt: string; grossWt: string; purity: string; metal: string; making: string; stone: string;
+}
 function dataOf(it: Item, b: StickerBatch, L: Layout, company: string): StickerData {
+  const det = itemDet(it);
   return {
     company: (L.companyText || company).toUpperCase(),
     name: String(it.name || '').toUpperCase(),
@@ -82,6 +116,12 @@ function dataOf(it: Item, b: StickerBatch, L: Layout, company: string): StickerD
     mfg: String(b.mfg || ''),
     exp: expMY(b.expiry),
     custom: L.customText,
+    netWt: String(det.jw_net_wt || det.net_wt || ''),
+    grossWt: String(det.jw_gross_wt || det.gross_wt || ''),
+    purity: det.jw_purity ? `${det.jw_purity}${det.jw_purity_unit || '%'}` : '',
+    metal: String(det.jw_metal || det.metal_type || '').toUpperCase(),
+    making: String(det.jw_making || det.making_charges || ''),
+    stone: String(det.jw_stone || det.stone_details || ''),
   };
 }
 
@@ -89,33 +129,73 @@ function dataOf(it: Item, b: StickerBatch, L: Layout, company: string): StickerD
 function stickerHtml(d: StickerData, L: Layout): string {
   const F = L.fields;
   const line = (txt: string, extra = '') => `<div class="ln" style="${extra}">${txt}</div>`;
-  const lines: string[] = [];
-  if (F.company && d.company) lines.push(line(esc(d.company), 'font-weight:900;'));
-  if (F.name) lines.push(line(`${esc(d.name)}${F.pack && d.pack ? ` ${esc(d.pack)}` : ''}`, 'font-weight:900;font-size:1.25em;'));
-  else if (F.pack && d.pack) lines.push(line(`PACK: ${esc(d.pack)}`));
+  // Header lines (company + product name) want the FULL sticker width; the rest sit beside the QR.
+  const head: string[] = [];
+  if (F.company && d.company) head.push(line(esc(d.company), 'font-weight:900;'));
+  if (F.name) head.push(line(`${esc(d.name)}${F.pack && d.pack ? ` ${esc(d.pack)}` : ''}`, 'font-weight:900;font-size:1.25em;'));
+  else if (F.pack && d.pack) head.push(line(`PACK: ${esc(d.pack)}`));
+  const rest: string[] = [];
   const pair: string[] = [];
   if (F.code) pair.push(`CODE: ${esc(d.code)}`);
   if (F.batch) pair.push(`B.NO: <b>${esc(d.batch || '-')}</b>`);
-  if (pair.length) lines.push(line(pair.join(' &nbsp;')));
-  if (F.unique) lines.push(line(`U.B.NO: <b>${esc(d.unique)}</b>`));
+  if (pair.length) rest.push(line(pair.join(' &nbsp;')));
+  if (F.unique) rest.push(line(`U.B.NO: <b>${esc(d.unique)}</b>`));
+  const wt: string[] = [];
+  if (F.grossWt && d.grossWt) wt.push(`GW:${esc(d.grossWt)}`);
+  if (F.netWt && d.netWt) wt.push(`NW:${esc(d.netWt)}`);
+  if (wt.length) rest.push(line(wt.join(' ')));
+  const jmeta: string[] = [];
+  if (F.metal && d.metal) jmeta.push(esc(d.metal));
+  if (F.purity && d.purity) jmeta.push(esc(d.purity));
+  if (F.making && d.making) jmeta.push(`MKG:${esc(d.making)}`);
+  if (jmeta.length) rest.push(line(jmeta.join(' · ')));
+  if (F.stone && d.stone) rest.push(line(`STN:${esc(d.stone)}`));
   const price: string[] = [];
   if (F.mrp) price.push(`MRP: <b>&#8377;${esc(d.mrp)}</b>`);
   if (F.sale) price.push(`RATE: <b>&#8377;${esc(d.sale)}</b>`);
-  if (price.length) lines.push(line(price.join(' &nbsp;'), 'font-size:1.1em;'));
+  if (price.length) rest.push(line(price.join(' &nbsp;'), 'font-size:1.1em;'));
   const dates: string[] = [];
   if (F.mfg && d.mfg) dates.push(`MFG: ${esc(d.mfg)}`);
-  if (F.exp) dates.push(`EXP: <b>${esc(d.exp || '-')}</b>`);
-  if (dates.length) lines.push(line(dates.join(' &nbsp;')));
-  if (F.custom && d.custom) lines.push(line(esc(d.custom)));
+  if (F.exp && d.exp) dates.push(`EXP: <b>${esc(d.exp)}</b>`);
+  if (dates.length) rest.push(line(dates.join(' &nbsp;')));
+  if (F.custom && d.custom) rest.push(line(esc(d.custom)));
+  const lines = [...head, ...rest];
 
-  const bc = F.barcode ? `<div class="bc" style="width:${L.bcPos === 'right' ? '100%' : `${L.bcWidth}%`};${L.align === 'center' ? 'margin:0 auto;' : L.align === 'right' ? 'margin-left:auto;' : ''}">
-      <div style="height:${L.bcHeight}mm">${barcode128Svg(d.unique, 40, 1)}</div>
-      <div class="bct">${esc(d.unique)}</div></div>` : '';
-  const text = `<div class="tx" style="text-align:${L.align}">${lines.join('')}</div>`;
+  const qrBlock = (mm: number) => {
+    const qrPayload = (d.netWt || d.grossWt || d.purity || d.metal)
+      ? [d.company, `ITEM: ${d.name}`, `BATCH: ${d.batch || '-'}`, `CODE: ${d.unique}`, d.grossWt ? `GW: ${d.grossWt}` : '', d.netWt ? `NW: ${d.netWt}` : '', d.purity ? `PURITY: ${d.purity}` : '', d.mrp ? `MRP: Rs.${d.mrp}` : ''].filter(Boolean).join('\n')
+      : encodeAgroQr({ company: d.company, name: `${d.name}${d.pack ? ` ${d.pack}` : ''}`, batch: d.batch, exp: d.exp, rate: d.sale, code: d.unique });
+    return `<div class="bc" style="text-align:center">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" style="width:${mm}mm;height:${mm}mm;display:block;margin:0 auto" shape-rendering="crispEdges">${agroQrSvg(qrPayload, 0, 0, 100)}</svg>
+      ${L.codeType === 'both' ? `<div class="barc" style="height:3.2mm;margin-top:0.3mm">${barcode128Svg(d.unique, 24, 1)}</div>` : ''}
+      <div class="bct">${esc(d.unique)}</div></div>`;
+  };
+  const stkOpen = (dir: string, gap: string) => `<div class="stk" style="width:${L.width}mm;height:${L.height}mm;padding:${L.margin}mm;font-size:${L.font}pt;flex-direction:${dir};gap:${gap};">`;
+
+  // QR on the right: company + product name span the full width on top; the other details sit on the
+  // left with a smaller QR (<=11mm) dropped to the bottom-right — so long names get the whole width.
+  if (F.barcode && (L.codeType === 'qr' || L.codeType === 'both') && L.bcPos === 'right') {
+    const qrMm = Math.min(L.bcHeight, L.codeType === 'both' ? 9.5 : 11);
+    const headHtml = head.length ? `<div class="tx" style="text-align:${L.align}">${head.join('')}</div>` : '';
+    const restHtml = `<div class="tx" style="text-align:${L.align};flex:1;min-width:0">${rest.join('')}</div>`;
+    return `${stkOpen('column', '0.3mm')}${headHtml}<div style="flex:1;min-height:0;display:flex;gap:1.5mm;align-items:flex-end">${restHtml}<div style="flex-shrink:0;display:flex;align-items:flex-end;margin-right:2mm">${qrBlock(qrMm)}</div></div></div>`;
+  }
+
+  let bc = '';
+  if (F.barcode) {
+    if (L.codeType === 'qr' || L.codeType === 'both') {
+      bc = qrBlock(Math.min(L.bcHeight, Math.max(6, L.height * 0.45)));
+    } else {
+      bc = `<div class="bc" style="width:${L.bcPos === 'right' ? '100%' : `${L.bcWidth}%`};${L.align === 'center' ? 'margin:0 auto;' : L.align === 'right' ? 'margin-left:auto;' : ''}">
+        <div class="barc" style="height:${L.bcHeight}mm">${barcode128Svg(d.unique, 40, 1)}</div>
+        <div class="bct">${esc(d.unique)}</div></div>`;
+    }
+  }
+  const text = `<div class="tx" style="text-align:${L.align};flex:1;min-width:0">${lines.join('')}</div>`;
   const dir = L.bcPos === 'right' ? 'row' : 'column';
   const body = !bc ? text : L.bcPos === 'top' ? bc + text : text + bc;
-  return `<div class="stk" style="width:${L.width}mm;height:${L.height}mm;padding:${L.margin}mm;font-size:${L.font}pt;flex-direction:${dir};">${
-    L.bcPos === 'right' && bc ? `${text}<div style="width:40%;display:flex;align-items:center">${bc}</div>` : body}</div>`;
+  return `${stkOpen(dir, L.bcPos === 'right' ? '1.5mm' : '0')}${
+    L.bcPos === 'right' && bc ? `${text}<div style="flex-shrink:0;display:flex;align-items:center;justify-content:center">${bc}</div>` : body}</div>`;
 }
 
 const STICKER_CSS = `
@@ -124,7 +204,7 @@ const STICKER_CSS = `
   .stk .tx { flex:1; min-width:0; overflow:hidden; }
   .stk .ln { white-space:nowrap; overflow:hidden; text-overflow:clip; }
   .stk .bc { flex:none; }
-  .stk .bc svg { width:100% !important; height:100% !important; }
+  .stk .bc .barc svg { width:100% !important; height:100% !important; }
   .stk .bct { font-family: monospace; font-size:0.85em; font-weight:bold; text-align:center; letter-spacing:0.3px; }`;
 
 /** Opens the print preview window: every sticker on pages of the chosen size. */
@@ -175,27 +255,36 @@ export async function openBatchStickerPrinting(it: Item, batches: StickerBatch[]
   if (!batches.length) { toast('No batch found for this item', true); return; }
   const co = await api<any>('/company').catch(() => ({}));
   const coName = String(co?.name || '');
-  const L = loadLayout();
+  const jewel = isJewellery(co?.business_type);
+  const fieldsList = jewel ? JEWEL_FIELDS : AGRO_FIELDS;
+  const L = loadLayout(jewel);
+  const defaultQtyFor = (b: StickerBatch) => (jewel ? 1 : Math.max(1, Math.floor(Number(b.stock) || 0)));
   const picked = new Map<number, number>();   // index in batches → quantity
   batches.forEach((b, i) => {
-    if (preselect.includes(b.id)) picked.set(i, Math.max(1, Math.floor(Number(b.stock) || 0)) || 1);
+    if (preselect.includes(b.id)) picked.set(i, defaultQtyFor(b));
   });
-  if (!picked.size) picked.set(0, Math.max(1, Math.floor(Number(batches[0].stock) || 0)));
+  if (!picked.size) picked.set(0, defaultQtyFor(batches[0]));
   let cur = [...picked.keys()][0] ?? 0;
 
-  const w = openWin(`BATCH STICKER PRINTING - ${it.name.toUpperCase()}`, 'full', '');
+  const w = openWin(`${jewel ? 'JEWELLERY PIECE STICKER PRINTING' : 'BATCH QR STICKER PRINTING'} - ${it.name.toUpperCase()}`, 'full', '');
   w.el.classList.add('marg', 'marg-bstk');
   w.setFoot('<span class="help-badge">HELP</span><span><b>Space</b>-Select Batch</span><span><b>↑↓</b>-Move</span><span><b>A</b>-Select All</span>' +
-    '<span><b>F5</b>-Qty = Stock</span><span><b>F9</b>-Preview</span><span><b>F10/Ctrl+P</b>-Print</span><span><b>Esc</b>-Back</span>');
+    (jewel ? '' : '<span><b>F5</b>-Qty = Stock</span>') + '<span><b>F9</b>-Preview</span><span><b>F10/Ctrl+P</b>-Print</span><span><b>Esc</b>-Back</span>');
 
   const total = () => [...picked.values()].reduce((s, n) => s + n, 0);
   const num = (k: keyof Layout, label: string, step = '0.5', min = '0') =>
     `<label class="bk-f"><span>${label}</span><input type="number" data-l="${k}" value="${L[k] as number}" step="${step}" min="${min}"></label>`;
 
-  w.body.innerHTML = `${margBar(`BATCH STICKER PRINTING : ${esc(it.name.toUpperCase())} ${esc((it.pack ?? '').toUpperCase())}`).outerHTML}
+  w.body.innerHTML = `${margBar(`${jewel ? 'JEWELLERY PIECE STICKER PRINTING' : 'BATCH QR STICKER PRINTING'} : ${esc(it.name.toUpperCase())} ${esc((it.pack ?? '').toUpperCase())}`).outerHTML}
     <div class="bk-wrap">
       <div class="bk-left">
-        <div class="bk-cap">BATCH DETAIL — tick batches and enter No. of Stickers</div>
+        <div class="bk-cap" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <span>${jewel ? 'PIECE / BATCH DETAIL — 1 sticker per selected piece (default)' : 'BATCH DETAIL — tick batches and enter QR Qty'}</span>
+          <span style="display:flex;gap:4px;">
+            <button type="button" class="bk-sel-all" style="font-size:11px;padding:1px 7px;cursor:pointer;">Select All</button>
+            <button type="button" class="bk-desel-all" style="font-size:11px;padding:1px 7px;cursor:pointer;">Deselect All</button>
+          </span>
+        </div>
         <div class="bk-tbl-wrap"><table class="bk-tbl">
           <thead><tr><th></th><th>BATCH NO.</th><th>UNIQUE NO.</th><th class="n">M.R.P.</th><th class="n">SALE</th><th class="n">PUR.</th><th>EXP.</th><th class="n">STOCK</th><th class="n">STICKERS</th></tr></thead>
           <tbody></tbody>
@@ -204,7 +293,7 @@ export async function openBatchStickerPrinting(it: Item, batches: StickerBatch[]
       </div>
       <div class="bk-mid">
         <div class="bk-cap">STICKER INFORMATION</div>
-        <div class="bk-fields">${FIELDS.map((f) => `<label class="bk-chk"><input type="checkbox" data-f="${f.k}"${L.fields[f.k] ? ' checked' : ''}> ${f.label}</label>`).join('')}</div>
+        <div class="bk-fields">${fieldsList.map((f) => `<label class="bk-chk"><input type="checkbox" data-f="${f.k}"${L.fields[f.k] ? ' checked' : ''}> ${f.label}</label>`).join('')}</div>
         <label class="bk-f wide"><span>Company Name</span><input type="text" data-t="companyText" value="${esc(L.companyText)}" placeholder="${esc(coName.toUpperCase())}"></label>
         <label class="bk-f wide"><span>Custom Text</span><input type="text" data-t="customText" value="${esc(L.customText)}" placeholder="e.g. KEEP AWAY FROM CHILDREN"></label>
         <div class="bk-cap" style="margin-top:8px">STICKER LAYOUT</div>
@@ -212,7 +301,8 @@ export async function openBatchStickerPrinting(it: Item, batches: StickerBatch[]
           ${num('width', 'Width (mm)')}${num('height', 'Height (mm)')}
           ${num('font', 'Font Size (pt)')}
           <label class="bk-f"><span>Text Align</span><select data-s="align">${['left', 'center', 'right'].map((a) => `<option${L.align === a ? ' selected' : ''}>${a}</option>`).join('')}</select></label>
-          ${num('bcHeight', 'Barcode Height (mm)')}${num('bcWidth', 'Barcode Width (%)', '5', '20')}
+          <label class="bk-f"><span>Code Type</span><select data-s="codeType"><option value="qr"${L.codeType === 'qr' ? ' selected' : ''}>QR Code</option><option value="barcode"${L.codeType === 'barcode' ? ' selected' : ''}>Barcode</option>${jewel ? `<option value="both"${L.codeType === 'both' ? ' selected' : ''}>QR &amp; Barcode</option>` : ''}</select></label>
+          ${num('bcHeight', 'QR / Barcode Size (mm)')}${num('bcWidth', 'Barcode Width (%)', '5', '20')}
           <label class="bk-f"><span>Barcode Position</span><select data-s="bcPos">${['bottom', 'top', 'right'].map((a) => `<option${L.bcPos === a ? ' selected' : ''}>${a}</option>`).join('')}</select></label>
           ${num('margin', 'Sticker Margin (mm)', '0.1')}
           ${num('perRow', 'Stickers per Row', '1', '1')}${num('rowsPerPage', 'Rows per Page', '1', '1')}
@@ -278,14 +368,23 @@ export async function openBatchStickerPrinting(it: Item, batches: StickerBatch[]
   const markCur = () => tbody.querySelectorAll('tr').forEach((tr, i) => tr.classList.toggle('sel', i === cur));
   const toggle = (i: number) => {
     if (picked.has(i)) picked.delete(i);
-    else picked.set(i, Math.max(1, Math.floor(Number(batches[i].stock) || 0)));
+    else picked.set(i, defaultQtyFor(batches[i]));
     cur = i;
     drawTable(); drawPreview();
   };
+  w.body.querySelector('.bk-sel-all')?.addEventListener('click', () => {
+    batches.forEach((b, i) => { if (!picked.has(i)) picked.set(i, defaultQtyFor(b)); });
+    drawTable(); drawPreview();
+  });
+  w.body.querySelector('.bk-desel-all')?.addEventListener('click', () => {
+    picked.clear();
+    drawTable(); drawPreview();
+  });
   const updateTotal = () => {
     const sel = [...picked.entries()].sort((a, b) => a[0] - b[0]);
     totalEl.innerHTML = sel.length
       ? `<table class="bk-sum">${sel.map(([i, n]) => `<tr><td>${esc(batches[i].batch || '-')}</td><td class="n">${n}</td></tr>`).join('')}
+         ${jewel ? `<tr class="t"><td>SELECTED PIECES</td><td class="n">${sel.length}</td></tr>` : ''}
          <tr class="t"><td>TOTAL STICKERS</td><td class="n">${total()}</td></tr></table>`
       : '<div style="color:#a5121a;font-weight:bold">No batch selected — tick a batch and enter quantity.</div>';
   };
@@ -317,7 +416,7 @@ export async function openBatchStickerPrinting(it: Item, batches: StickerBatch[]
     });
     if (L.width < 10) L.width = 10;
     if (L.height < 8) L.height = 8;
-    saveLayout(L);
+    saveLayout(L, jewel);
     drawPreview();
   };
   w.body.querySelectorAll('.bk-mid input, .bk-mid select').forEach((el) => {
@@ -331,12 +430,13 @@ export async function openBatchStickerPrinting(it: Item, batches: StickerBatch[]
   };
   w.body.querySelectorAll<HTMLButtonElement>('.bk-presets button').forEach((b) => b.addEventListener('click', () => {
     const p = b.dataset.p!;
-    if (p === 'reset') Object.assign(L, { ...DEFAULT, fields: { ...DEFAULT.fields }, customText: L.customText, companyText: L.companyText });
+    const def = jewel ? DEFAULT_JEWEL : DEFAULT_AGRO;
+    if (p === 'reset') Object.assign(L, { ...def, fields: { ...def.fields }, customText: L.customText, companyText: L.companyText });
     else {
       const [wd, ht, pr] = p.split('x').map(Number);
       Object.assign(L, { width: wd, height: ht, perRow: pr, rowsPerPage: pr === 3 ? 7 : 1, pageMargin: pr === 3 ? 5 : 0, gap: pr === 3 ? 2.5 : 2 });
     }
-    setVals(); saveLayout(L); drawPreview();
+    setVals(); saveLayout(L, jewel); drawPreview();
   }));
 
   const buildList = (): StickerData[] | null => {
@@ -373,7 +473,7 @@ export async function openBatchStickerPrinting(it: Item, batches: StickerBatch[]
     if (k === 'Space' || k === ' ') { toggle(cur); tbody.querySelector<HTMLInputElement>(`.bk-qty[data-i="${cur}"]`)?.focus(); return true; }
     if ((k === 'a' || k === 'A') && !e.ctrlKey) {
       const allOn = batches.every((_, i) => picked.has(i));
-      batches.forEach((b, i) => { if (allOn) picked.delete(i); else if (!picked.has(i)) picked.set(i, Math.max(1, Math.floor(Number(b.stock) || 0))); });
+      batches.forEach((b, i) => { if (allOn) picked.delete(i); else if (!picked.has(i)) picked.set(i, defaultQtyFor(b)); });
       drawTable(); drawPreview();
       return true;
     }

@@ -85,7 +85,7 @@ const DEFAULTS: Record<string, string> = {
   company_on: 'Yes', salt_on: 'Yes', hsn_on: 'Yes', local: 'Taxable', central: 'Taxable', narcotic: 'No', negative: 'No',
   discount: 'Applicable', f6_rate: 'YES', schedule_h: 'No', schedule_h1: 'No', schedule_h1_type: 'Normal',
 };
-const ITEM_COLS = ['name', 'company', 'unit', 'pack', 'hsn', 'mrp', 'sale_rate', 'purchase_rate', 'min_stock', 'reorder_qty', 'expiry', 'batch', 'opening_stock'];
+const ITEM_COLS = ['name', 'company', 'unit', 'pack', 'hsn', 'mrp', 'sale_rate', 'rate_a', 'rate_b', 'purchase_rate', 'min_stock', 'reorder_qty', 'expiry', 'batch', 'opening_stock'];
 
 const fmt = (v: unknown, dec: number) => (Number(v) || 0).toFixed(dec);
 
@@ -384,9 +384,11 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
       const body: Record<string, unknown> = { gst_rate: gstVal, opening_stock: existing?.opening_stock ?? 0 };
       const details: Record<string, string> = { ...det };
       for (const [k, val] of Object.entries(rest)) {
-        if (ITEM_COLS.includes(k)) body[k] = ['mrp', 'sale_rate', 'purchase_rate', 'min_stock', 'reorder_qty', 'opening_stock'].includes(k) ? Number(val) || 0 : val;
+        if (ITEM_COLS.includes(k)) body[k] = ['mrp', 'sale_rate', 'rate_a', 'rate_b', 'purchase_rate', 'min_stock', 'reorder_qty', 'opening_stock'].includes(k) ? Number(val) || 0 : val;
         else details[k] = val;
       }
+      body.rate_a = Number(body.sale_rate) || 0;
+      details.rate_b = String(Number(body.rate_b) || 0);
       body.name = name;
       if (!cost) { delete body.purchase_rate; delete details.cost; if (isNew) body.purchase_rate = 0; }
 

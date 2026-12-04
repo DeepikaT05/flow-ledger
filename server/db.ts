@@ -219,6 +219,9 @@ const COMPANY_ALTERS = [
   'ALTER TABLE bills ADD COLUMN other_charges REAL NOT NULL DEFAULT 0',
   // JEWELLERY business: the line's DESCRIPTION window (gross / stone / diamond / purity / making …), as JSON.
   'ALTER TABLE bill_items ADD COLUMN jw TEXT',
+  'ALTER TABLE items ADD COLUMN rate_a REAL NOT NULL DEFAULT 0',
+  'ALTER TABLE items ADD COLUMN rate_b REAL NOT NULL DEFAULT 0',
+  "ALTER TABLE ledgers ADD COLUMN default_selling_rate TEXT NOT NULL DEFAULT ''",
 ];
 
 export const SYS = {
@@ -328,6 +331,11 @@ function ensureLedgerConstraints(d: DatabaseSync) {
 function initCompany(d: DatabaseSync, info: CompanyInfo, demo: boolean) {
   d.exec(COMPANY_SCHEMA);
   for (const sql of COMPANY_ALTERS) { try { d.exec(sql); } catch { /* column already there */ } }
+  try {
+    d.exec(`UPDATE items SET rate_a = sale_rate WHERE rate_a = 0 AND sale_rate <> 0`);
+    d.exec(`UPDATE items SET rate_b = CAST(json_extract(details,'$.rate_b') AS REAL)
+      WHERE rate_b = 0 AND json_extract(details,'$.rate_b') IS NOT NULL AND TRIM(CAST(json_extract(details,'$.rate_b') AS TEXT)) <> ''`);
+  } catch { /* ignore */ }
   itemsUniqueByPack(d);
   ensureLedgerConstraints(d);
   if (demo) demoExtras(d);   // also tops up an existing demo file (batches, modes, years)

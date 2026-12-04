@@ -10,8 +10,9 @@ export interface Ledger {
   company_id?: number; company_name?: string; company_short?: string; is_readonly?: boolean;
   company_code?: string; ledger_code?: string; unique_ledger_code?: string;
   account_no?: string; approval_status?: string; approval_remarks?: string;
+  default_selling_rate?: string;
 }
-export interface Item { id: number; name: string; company: string; unit: string; pack: string; hsn: string; gst_rate: number; mrp: number; sale_rate: number; purchase_rate: number; opening_stock: number; min_stock: number; reorder_qty: number; stock: number; expiry?: string; batch?: string }
+export interface Item { id: number; name: string; company: string; unit: string; pack: string; hsn: string; gst_rate: number; mrp: number; sale_rate: number; rate_a?: number; rate_b?: number; purchase_rate: number; opening_stock: number; min_stock: number; reorder_qty: number; stock: number; expiry?: string; batch?: string; details?: string }
 interface Group { id: number; name: string; nature: string }
 
 import { ledgerScreen } from './ledgerform.ts';

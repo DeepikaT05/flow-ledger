@@ -458,7 +458,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         ? `<label>Entry No.</label><div><input class="val" data-f="no" size="10"> <span style="color:var(--marg-lbl)">Party No:</span> <input class="val" data-f="pno" size="10" autocomplete="off">
             <span style="color:var(--marg-lbl)">Dt:</span> <input class="val" data-f="pdt" size="10"> <span style="color:var(--marg-lbl)">M.R.:</span> <input class="val" data-f="mr" readonly size="8"></div>`
         : '<label>Bill No.</label><div><input class="val" data-f="no" size="10"> <span style="color:var(--marg-lbl)">M.R.:</span> <input class="val" data-f="mr" readonly size="10"></div>'}
-      <label>Type</label><input class="val" data-f="type" readonly>
+      <label>Type</label><div style="display:flex;gap:6px;align-items:center;"><input class="val" data-f="type" readonly style="flex:1;min-width:75px;">${!isPurchase(type) ? `<select class="val" data-f="rateType" title="Party Selling Rate (A/B)" style="width:92px;font-weight:700;"><option value="">Default</option><option value="A">Rate A</option><option value="B">Rate B</option></select>` : ''}</div>
     </div>
     <div class="marg-rows"><table class="marg-grid${jewel ? ' jw-grid-bill' : ''}"><thead><tr>
       ${jewel ? JW_COLS.map((c) => `<th class="${c.num ? 'n' : ''}" style="width:${c.w}">${c.label}</th>`).join('') : GRID_COLS.map((c) => `<th class="${c.num ? 'n' : ''}${c.center ? ' c' : ''}" style="width:${c.w};${c.center ? 'text-align:center;' : ''}">${c.key === 'rate' && isPurchase(type) ? 'P.RATE' : c.label}</th>`).join('')}
@@ -477,6 +477,37 @@ export async function saleEntry(type = 'SALE', billId?: number) {
 
   const $ = (s: string) => screen.querySelector(s) as HTMLInputElement;
   const nameI = $('[data-f=name]'), dateI = $('[data-f=date]'), noI = $('[data-f=no]'), mrI = $('[data-f=mr]'), typeI = $('[data-f=type]');
+  const rateTypeI = screen.querySelector('[data-f=rateType]') as HTMLSelectElement | null;
+  let billRateType: '' | 'A' | 'B' = '';
+  const itemRateFor = (it: Item, fallback?: number): number => {
+    let det: Record<string, unknown> = {};
+    try { det = JSON.parse(String(it.details || '{}')); } catch { /* ignore */ }
+    const rA = Number(it.rate_a ?? it.sale_rate ?? 0);
+    const rB = Number(it.rate_b || det.rate_b || 0);
+    if (billRateType === 'B') return rB > 0 ? rB : rA;
+    if (billRateType === 'A') return rA;
+    return Number(fallback ?? rA ?? 0);
+  };
+  const reapplyRateType = async () => {
+    if (isPurchase(type)) return;
+    const activeRows = rows.filter((r) => r.item_id && !r.jw);
+    if (!activeRows.length) return;
+    const uniqIds = [...new Set(activeRows.map((r) => r.item_id!))];
+    const fetched = await Promise.all(uniqIds.map((id) => api<Item>(`/items/${id}`).catch(() => null)));
+    const map = new Map<number, Item>();
+    for (const it of fetched) if (it) map.set(it.id, it);
+    for (const r of activeRows) {
+      const it = map.get(r.item_id!);
+      if (it) r.rate = netRate(itemRateFor(it), r.gst);
+    }
+    dirty = true;
+    renderRows();
+  };
+  rateTypeI?.addEventListener('change', () => {
+    const v = rateTypeI.value;
+    billRateType = (v === 'A' || v === 'B') ? v : '';
+    reapplyRateType();
+  });
   const pnoI = $('[data-f=pno]') as HTMLInputElement | null, pdtI = $('[data-f=pdt]') as HTMLInputElement | null;
   // "No back-dated entry" roles bill on today's date only (the server checks too).
   if (!canBackdate()) { dateI.readOnly = true; dateI.title = NO_DATE; }
@@ -630,6 +661,12 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     }
     saleType = (l.state || company.state) === company.state ? 'LOCAL' : 'CENTRAL';
     typeI.value = saleType;
+    if (!isPurchase(type)) {
+      const dr = (l.default_selling_rate || '').toUpperCase();
+      billRateType = (dr === 'A' || dr === 'B') ? dr : '';
+      if (rateTypeI) rateTypeI.value = billRateType;
+      reapplyRateType();
+    }
     dirty = true;
   }
 
@@ -783,7 +820,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         rows[rowIdx] = {
           item_id: it.id, name: it.name.toUpperCase(), pack: (it.pack ?? '').toUpperCase(),
           batch: (it.batch || '').toUpperCase(), expiry: it.expiry || '',
-          qty: 1, free: 0, rate: isPurchase(type) ? (it.purchase_rate ?? 0) : netRate(it.sale_rate, it.gst_rate), disc: 0, gst: it.gst_rate,
+          qty: 1, free: 0, rate: isPurchase(type) ? (it.purchase_rate ?? 0) : netRate(itemRateFor(it), it.gst_rate), disc: 0, gst: it.gst_rate,
           mrp: it.mrp, cost: it.purchase_rate, stock: it.stock, unit: it.unit,
         };
         dirty = true; renderRows();
@@ -802,7 +839,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         if (!nb) { focusCell(rowIdx, 'name'); return; }
         rows[rowIdx] = {
           item_id: it.id, name: it.name.toUpperCase(), pack: (it.pack ?? '').toUpperCase(), batch: nb.batch, expiry: nb.expiry,
-          qty: 1, free: 0, rate: isPurchase(type) ? nb.rate : netRate(it.sale_rate, it.gst_rate), disc: 0, gst: it.gst_rate, mrp: nb.mrp, unit: it.unit,
+          qty: 1, free: 0, rate: isPurchase(type) ? nb.rate : netRate(itemRateFor(it, nb.rate), it.gst_rate), disc: 0, gst: it.gst_rate, mrp: nb.mrp, unit: it.unit,
           cost: nb.rate,
         };
         delete rows[rowIdx].batch_id;
@@ -814,7 +851,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       if (!b) { focusCell(rowIdx, 'name'); return; }
       rows[rowIdx] = {
         item_id: it.id, name: it.name.toUpperCase(), pack: (it.pack ?? '').toUpperCase(), batch_id: b.id, batch: b.batch,
-        expiry: b.expiry, qty: 1, free: 0, rate: isPurchase(type) ? (b.purchase_rate ?? 0) : netRate(b.rate ?? 0, it.gst_rate), disc: 0, gst: it.gst_rate,
+        expiry: b.expiry, qty: 1, free: 0, rate: isPurchase(type) ? (b.purchase_rate ?? 0) : netRate(itemRateFor(it, b.rate ?? 0), it.gst_rate), disc: 0, gst: it.gst_rate,
         mrp: b.mrp, cost: b.purchase_rate, stock: b.stock, unit: it.unit,
       };
       dirty = true;
