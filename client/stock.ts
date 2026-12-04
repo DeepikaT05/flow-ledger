@@ -264,10 +264,6 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     try {
       const co = await api<any>('/company');
       isJewel = isJewellery(co.business_type);
-      if (isJewel) {
-        w.setFoot('<span><b>Tab/F5</b>-Search</span><span><b>F2</b>-New</span><span><b>F3</b>-Edit</span><span><b>Alt+P</b>-Print Tag</span><span><b>F4</b>-Options</span><span><b>Enter</b>-Register</span><span><b>F6</b>-Total</span>' +
-          '<span><b>F9</b>-Store</span><span><b>F10</b>-Filter</span><span><b>*</b>-Shortage</span><span><b>Alt+X</b>-Excel</span>');
-      }
     } catch {}
     all = await api<Item[]>('/items');
     applyFilter();
@@ -309,22 +305,10 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     rowsBox.innerHTML = view.map((it, i) => `<div class="r${i === sel ? ' sel' : ''}" data-i="${i}">
       <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;">
         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(it.name.toUpperCase())}</span>
-        ${isJewel ? `<button type="button" class="btn-item-qr" data-i="${i}" title="Print QR Tag (Alt+P)" style="margin-left:auto;padding:1px 6px;font-size:10px;font-weight:800;background:#0284c7;color:#fff;border:none;border-radius:3px;cursor:pointer;flex-shrink:0;">🖨️ QR</button>` : ''}
       </span>
       <span>${esc((it.pack ?? '').toUpperCase())}</span><span class="n">${f2(it.mrp)}</span><span class="n">${qty(stockOf(it))}</span><span>${esc(it.unit ?? '')}</span></div>`).join('')
       || '<div class="empty">No items</div>';
     rowsBox.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
-
-    rowsBox.querySelectorAll('.btn-item-qr').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const idx = Number((btn as HTMLElement).dataset.i);
-        if (view[idx]) {
-          import('./jeweltag.ts').then((m) => m.printItemTag(view[idx]));
-        }
-      });
-    });
 
     const it = view[sel];
     let filterStatusBadge = '';
@@ -518,10 +502,6 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     }
     if (k === '*') { shortage = !shortage; applyFilter(); return true; }
     if (k === 'Alt+X') { exportExcel(); return true; }
-    if ((k === 'Alt+P' || k === 'Alt+p') && view[sel] && isJewel) {
-      import('./jeweltag.ts').then((m) => m.printItemTag(view[sel]));
-      return true;
-    }
     if (k === 'Ctrl+P') { printList(); return true; }
     if (k === 'Escape' && findInput.value) {
       findInput.value = '';
@@ -1827,7 +1807,7 @@ export async function batchStock(initialStores: string[] = ['MAIN STORE']) {
     if (k === 'Alt+P' || k === 'Alt+p') {
       const curRow = displayRows[sel];
       if (curRow && curRow.type === 'batch') {
-        import('./jeweltag.ts').then((m) => m.printItemTag({ id: curRow.product.item_id, name: curRow.product.name, pack: curRow.product.pack, unit: curRow.product.unit, sale_rate: curRow.product.sale_rate, purchase_rate: curRow.product.purchase_rate, mrp: curRow.product.mrp, gst_rate: curRow.product.gst_rate, hsn: curRow.product.hsn, barcode: curRow.batch.batch }));
+        import('./batchsticker.ts').then((m) => m.openBatchStickerPrinting({ ...curRow.product, id: curRow.product.item_id } as any, [curRow.batch], [curRow.batch.id]));
         return true;
       }
     }

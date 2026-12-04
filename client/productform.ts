@@ -140,113 +140,15 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
 
     const byKey = (k: string) => p.body.querySelector(`[data-k="${k}"]`) as HTMLInputElement | HTMLSelectElement;
 
-    const printCurrentTag = (mode: 'dual' | 'sticker' | '2up' | '1up' = jewel ? 'dual' : '2up') => {
-      const rawName = (byKey('name') as HTMLInputElement)?.value.trim();
-      const pName = (rawName && rawName !== '0') ? rawName : 'PRODUCT';
-      if (jewel) {
-        const bCode = (byKey('barcode') as HTMLInputElement)?.value.trim() || (byKey('code') as HTMLInputElement)?.value.trim() || (existing?.id ? `PA${String(existing.id).padStart(6, '0')}` : 'PA000001');
-        const gw = Number((byKey('jw_gw') as HTMLInputElement)?.value) || 0;
-        const less = Number((byKey('jw_less') as HTMLInputElement)?.value) || 0;
-        const nw = Number((byKey('jw_nw') as HTMLInputElement)?.value) || Math.max(0, gw - less);
-        const mkg = (byKey('jw_mkg') as HTMLInputElement)?.value.trim() || '5.00 %';
-        const metal = (byKey('jw_metal') as HTMLSelectElement)?.value || 'SILVER';
-        printJewelTagWeb({ code: bCode, name: pName, gw, less, nw, mkg, metal }, mode as 'dual' | 'sticker');
-      } else {
-        const bCode = (byKey('barcode') as HTMLInputElement)?.value.trim() || (byKey('code') as HTMLInputElement)?.value.trim() || (existing?.id ? `ZC${String(existing.id).padStart(6, '0')}` : 'ZC000003');
-        const pack = (byKey('pack') as HTMLInputElement)?.value.trim() || '';
-        const batch = (byKey('batch') as HTMLInputElement)?.value.trim() || '8/2';
-        const exp = (byKey('expiry') as HTMLInputElement)?.value.trim() || '11/2028';
-        const rate = (byKey('sale_rate') as HTMLInputElement)?.value.trim() || (byKey('mrp') as HTMLInputElement)?.value.trim() || '99';
-        const compName = (company as any)?.name || 'TAMRAKAR AGROTECH';
-        const code = (company as any)?.company_code || '';
-        const companyStr = code && !compName.includes(code) ? `${compName} ${code}` : compName;
-        import('./agrotag.ts').then((m) => m.printAgroStickerWeb({
-          company: companyStr,
-          name: pack && !pName.toLowerCase().includes(pack.toLowerCase()) ? `${pName} ${pack}` : pName,
-          batch,
-          exp,
-          rate,
-          code: bCode,
-        }, mode === '1up' ? '1up' : '2up'));
-      }
-    };
-
-    let qrBox: HTMLElement | null = null;
     if (jewel) {
       const jw = h('div', { class: 'pf-jw' });
-      const tagBtn = h('button', {
-        type: 'button',
-        class: 'btn sm',
-        style: 'float: right; margin-top: -3px; background: #0284c7; color: #fff; font-weight: 700; font-size: 11px; padding: 3px 12px; cursor: pointer; border: none; border-radius: 3px;'
-      }, '🖨️ Print Jewellery Tag (Alt+P)');
-      tagBtn.onclick = () => printCurrentTag('dual');
-
-      const jwHead = h('div', { class: 'pf-jw-h' }, 'JEWELLERY DETAIL (GW · LESS · NW · MKG · SCANNABLE QR)');
-      jwHead.append(tagBtn);
-
+      const jwHead = h('div', { class: 'pf-jw-h' }, 'JEWELLERY DETAIL (GW · LESS · NW · MKG)');
       const jwWrap = h('div', { style: 'display: flex; gap: 12px; padding: 6px 14px; background: #f8fafc; align-items: flex-start;' });
       const jwCols = h('div', { class: 'pf-bottom', style: 'flex: 1; border-top: none;' });
       jwCols.innerHTML = JW_COLS.map((c) => `<div class="pf-col" style="padding-top: 2px;">${c.map((f) => cell(f)).join('')}</div>`).join('');
-
-      qrBox = h('div', {
-        class: 'pf-qr-preview',
-        style: 'width: 220px; background: #fff; border: 1.5px solid #0f172a; border-radius: 6px; padding: 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; box-shadow: 0 1px 4px rgba(0,0,0,0.15); flex-shrink: 0;'
-      });
-      jwWrap.append(jwCols, qrBox);
+      jwWrap.append(jwCols);
       jw.append(jwHead, jwWrap);
       p.body.append(jw);
-    } else {
-      const tagBtn = h('button', {
-        type: 'button',
-        class: 'btn sm',
-        style: 'float: right; margin-top: -3px; background: #0f766e; color: #fff; font-weight: 700; font-size: 11px; padding: 3px 12px; cursor: pointer; border: none; border-radius: 3px;'
-      }, '📦 Print Product Sticker (Alt+P)');
-      tagBtn.onclick = () => printCurrentTag('2up');
-
-      const stHead = h('div', { class: 'pf-jw-h' }, 'PRODUCT STICKER & QR (COMPANY · NAME · BATCH/EXP · RATE · QR DETAILS)');
-      stHead.append(tagBtn);
-
-      const stWrap = h('div', { style: 'display: flex; gap: 14px; padding: 6px 14px; background: #f8fafc; align-items: center; justify-content: space-between;' });
-      const stNotice = h('div', { style: 'font-size: 11.5px; color: #475569; flex: 1;' }, 'Product barcode sticker with scannable QR details for TSC TE244 printer. Press Alt+P or click button to print.');
-      qrBox = h('div', {
-        class: 'pf-qr-preview',
-        style: 'width: 260px; background: #fff; border: 1.5px solid #0f172a; border-radius: 6px; padding: 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; box-shadow: 0 1px 4px rgba(0,0,0,0.15); flex-shrink: 0;'
-      });
-      stWrap.append(stNotice, qrBox);
-      const stBox = h('div', { class: 'pf-jw' });
-      stBox.append(stHead, stWrap);
-      p.body.append(stBox);
-
-      const updateSticker = () => {
-        if (!qrBox) return;
-        const rawName = (byKey('name') as HTMLInputElement)?.value.trim();
-        const pName = (rawName && rawName !== '0') ? rawName : 'PRODUCT';
-        const bCode = (byKey('barcode') as HTMLInputElement)?.value.trim() || (byKey('code') as HTMLInputElement)?.value.trim() || (existing?.id ? `ZC${String(existing.id).padStart(6, '0')}` : 'ZC000003');
-        const pack = (byKey('pack') as HTMLInputElement)?.value.trim() || '';
-        const batch = (byKey('batch') as HTMLInputElement)?.value.trim() || '8/2';
-        const exp = (byKey('expiry') as HTMLInputElement)?.value.trim() || '11/2028';
-        const rate = (byKey('sale_rate') as HTMLInputElement)?.value.trim() || (byKey('mrp') as HTMLInputElement)?.value.trim() || '99';
-        const compName = (company as any)?.name || 'TAMRAKAR AGROTECH';
-        const code = (company as any)?.company_code || '';
-        const companyStr = code && !compName.includes(code) ? `${compName} ${code}` : compName;
-        import('./agrotag.ts').then((m) => {
-          qrBox!.innerHTML = `
-            <div style="font-size: 8.5px; font-weight: 800; color: #0f766e; text-transform: uppercase; margin-bottom: 2px;">📦 AGROTECH STICKER (QR WITH DETAILS)</div>
-            <div style="width: 250px; height: 125px; border: 1px solid #cbd5e1; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); background: #fff;">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 25" width="100%" height="100%" shape-rendering="crispEdges">
-                ${m.agroStickerSingleSvg({ company: companyStr, name: pack && !pName.toLowerCase().includes(pack.toLowerCase()) ? `${pName} ${pack}` : pName, batch, exp, rate, code: bCode }, 0, 0)}
-              </svg>
-            </div>
-          `;
-        });
-      };
-      (byKey('name') as HTMLInputElement | null)?.addEventListener('input', updateSticker);
-      (byKey('barcode') as HTMLInputElement | null)?.addEventListener('input', updateSticker);
-      (byKey('pack') as HTMLInputElement | null)?.addEventListener('input', updateSticker);
-      (byKey('batch') as HTMLInputElement | null)?.addEventListener('input', updateSticker);
-      (byKey('expiry') as HTMLInputElement | null)?.addEventListener('input', updateSticker);
-      (byKey('sale_rate') as HTMLInputElement | null)?.addEventListener('input', updateSticker);
-      setTimeout(updateSticker, 0);
     }
 
     const inputs = [...p.body.querySelectorAll('input:not([readonly]), select')] as (HTMLInputElement | HTMLSelectElement)[];
@@ -259,57 +161,6 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
       const mkgEl = byKey('jw_mkg') as HTMLInputElement | null;
       const mkValEl = byKey('jw_making') as HTMLInputElement | null;
       const mkUnitEl = byKey('jw_making_unit') as HTMLSelectElement | null;
-      const metalEl = byKey('jw_metal') as HTMLSelectElement | null;
-
-      const updateJewelQr = () => {
-        if (!qrBox) return;
-        const rawName = (byKey('name') as HTMLInputElement)?.value.trim();
-        const pName = (rawName && rawName !== '0') ? rawName : 'PRODUCT';
-        const bCode = (byKey('barcode') as HTMLInputElement)?.value.trim() || (byKey('code') as HTMLInputElement)?.value.trim() || (existing?.id ? `PA${String(existing.id).padStart(6, '0')}` : 'PA000001');
-        const gw = Number(gwEl?.value) || 0;
-        const less = Number(lessEl?.value) || 0;
-        const nw = Number(nwEl?.value) || Math.max(0, gw - less);
-        const mkg = mkgEl?.value.trim() || '5.00 %';
-        const metal = metalEl?.value || 'SILVER';
-        const svg = jewelTagSvg({ code: bCode, name: pName, gw, less, nw, mkg, metal });
-        const bSvg = barcode128Svg(bCode, 24, 1.1);
-        qrBox.innerHTML = `
-          <!-- SECTION 1: PHYSICAL BARCODE STICKER (Screenshot 2: Serial No + 1D Barcode + Product Name) -->
-          <div style="width: 100%; background: #ffffff; border: 1.5px solid #0f172a; border-radius: 4px; padding: 4px 6px; box-sizing: border-box; text-align: center; margin-bottom: 6px;">
-            <div style="font-size: 8.5px; font-weight: 800; color: #475569; text-transform: uppercase; margin-bottom: 1px;">📦 PHYSICAL STICKER (1D)</div>
-            <div style="font-family: monospace; font-size: 13px; font-weight: 900; color: #000; letter-spacing: 0.8px;">${esc(bCode)}</div>
-            <div style="width: 100%; height: 24px; margin: 2px 0;">${bSvg}</div>
-            <div style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #000; max-width: 195px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${esc(pName)}</div>
-          </div>
-
-          <!-- SECTION 2: 2D QR CODE + WEIGHTS -->
-          <div style="width: 100%; background: #f8fafc; border: 1px dashed #94a3b8; border-radius: 4px; padding: 4px; box-sizing: border-box; text-align: center;">
-            <div style="font-size: 8.5px; font-weight: 800; color: #0369a1; text-transform: uppercase; margin-bottom: 2px;">▣ 2D QR CODE + WEIGHTS</div>
-            <div style="width: 64px; height: 64px; margin: 0 auto 3px;">${svg}</div>
-            <div style="font-family: monospace; font-size: 9.5px; width: 100%; border-top: 1px dashed #cbd5e1; padding-top: 3px; color: #000; text-align: left;">
-              <div style="display:flex; justify-content:space-between;"><span>GW:</span><b>${gw.toFixed(3)}</b></div>
-              <div style="display:flex; justify-content:space-between;"><span>LESS:</span><b>${less.toFixed(3)}</b></div>
-              <div style="display:flex; justify-content:space-between; color:#15803d; font-weight:bold;"><span>NW:</span><b>${nw.toFixed(3)}</b></div>
-              <div style="display:flex; justify-content:space-between;"><span>MKG:</span><b>${esc(mkg)}</b></div>
-            </div>
-          </div>
-
-          <!-- ACTIONS: Dual Tag Print & Barcode Sticker Print -->
-          <div style="display: flex; gap: 4px; width: 100%; margin-top: 6px;">
-            <button type="button" class="btn-qr-dual" title="Print Dual Tag with Barcode & QR" style="flex: 1; background: #0284c7; color: #fff; font-size: 10px; font-weight: 700; padding: 5px 2px; border: none; border-radius: 3px; cursor: pointer;">
-              🏷️ Dual Tag
-            </button>
-            <button type="button" class="btn-qr-sticker" title="Print 1D Barcode Sticker (Screenshot Style)" style="flex: 1; background: #0f766e; color: #fff; font-size: 10px; font-weight: 700; padding: 5px 2px; border: none; border-radius: 3px; cursor: pointer;">
-              📦 Barcode
-            </button>
-          </div>
-        `;
-        const dualBtn = qrBox.querySelector('.btn-qr-dual') as HTMLButtonElement | null;
-        if (dualBtn) dualBtn.onclick = () => printCurrentTag('dual');
-        const stickerBtn = qrBox.querySelector('.btn-qr-sticker') as HTMLButtonElement | null;
-        if (stickerBtn) stickerBtn.onclick = () => printCurrentTag('sticker');
-      };
-
       const calcNw = () => {
         if (!gwEl || !lessEl || !nwEl) return;
         const g = Number(gwEl.value) || 0;
@@ -317,7 +168,6 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
         const net = Math.max(0, g - l);
         nwEl.value = fmt(net, 3);
         if (wtEl) wtEl.value = fmt(net, 3);
-        updateJewelQr();
       };
       gwEl?.addEventListener('input', calcNw);
       lessEl?.addEventListener('input', calcNw);
@@ -326,15 +176,10 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
 
       mkValEl?.addEventListener('input', () => {
         if (mkgEl && mkValEl) mkgEl.value = `${mkValEl.value} ${mkUnitEl?.value || '%'}`;
-        updateJewelQr();
       });
       mkUnitEl?.addEventListener('change', () => {
-        if (mkgEl && mkValEl) mkgEl.value = `${mkValEl.value} ${mkUnitEl.value || '%'}`;
-        updateJewelQr();
+        if (mkgEl && mkValEl) mkgEl.value = `${mkValEl.value} ${mkUnitEl?.value || '%'}`;
       });
-      (byKey('name') as HTMLInputElement | null)?.addEventListener('input', updateJewelQr);
-      (byKey('barcode') as HTMLInputElement | null)?.addEventListener('input', updateJewelQr);
-      updateJewelQr();
     }
     p.body.querySelectorAll<HTMLInputElement>('input.up').forEach((el) => el.addEventListener('input', () => {
       const at = el.selectionStart; el.value = el.value.toUpperCase(); el.setSelectionRange(at, at);
@@ -429,12 +274,8 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
           await api(`/items/${id}/barcode`, { method: 'PUT', body: { barcode: autoCode } }).catch(() => {});
         }
 
-        toast(isNew ? 'Product saved (QR code created)' : 'Product updated');
+        toast(isNew ? 'Product saved' : 'Product updated');
         const savedItem = await api<Item>(`/items/${id}`);
-        const printNow = await confirmBox(jewel ? 'Print QR Tag now ?' : 'Print Barcode Sticker now ?');
-        if (printNow) {
-          printCurrentTag(jewel ? 'dual' : '2up');
-        }
         finish(savedItem);
       } catch (e) { toast((e as Error).message, true); }
     };
@@ -464,7 +305,6 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
         const n = allInputs[Math.max(0, i - 1)]; n.focus(); if (n instanceof HTMLInputElement) n.select();
         return true;
       }
-      if (k === 'Alt+P' || k === 'Alt+p') { printCurrentTag(jewel ? 'dual' : 'sticker'); return true; }
       if (k === 'Ctrl+W' || k === 'Ctrl+S' || k === 'PageDown') { save(); return true; }   // MARG saves with Ctrl+W → "Yes"
       return false;
     };
