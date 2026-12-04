@@ -1814,6 +1814,47 @@ app.get('/api/reports/ledger-accounts', h((req) => {
   });
 }));
 
+app.get('/api/reports/cross-company-ledger', h((req) => {
+  const name = String(req.query.name ?? '').trim();
+  const upto = String(req.query.upto || '9999-12-31');
+  if (!name) return { matches: [] };
+  const curId = Number(authOf(req).companyId || 0);
+  const others = sysDb.prepare('SELECT * FROM companies WHERE id != ? ORDER BY name').all(curId) as unknown as import('./db.ts').CompanyRow[];
+  const matches: Array<{
+    company_id: number;
+    company_name: string;
+    company_code: string;
+    ledger_name: string;
+    approval_status: string;
+    outstanding: number;
+    unique_ledger_code: string;
+  }> = [];
+  for (const co of others) {
+    const d = companyDb(co);
+    const rows = d.prepare(`
+      SELECT l.name, l.approval_status, l.unique_ledger_code,
+             (CASE WHEN l.opening_type='Dr' THEN l.opening ELSE -l.opening END)
+               + COALESCE((SELECT SUM(debit - credit) FROM ledger_entries e WHERE e.ledger_id=l.id AND e.date<=?), 0) AS balance
+      FROM ledgers l
+      WHERE UPPER(TRIM(l.name)) = UPPER(TRIM(?))
+      ORDER BY l.id
+      LIMIT 5
+    `).all(upto, name) as Array<{ name: string; approval_status?: string; unique_ledger_code?: string; balance: number }>;
+    for (const r of rows) {
+      matches.push({
+        company_id: Number(co.id),
+        company_name: companyLabel(co),
+        company_code: String(co.company_code || ''),
+        ledger_name: String(r.name),
+        approval_status: String(r.approval_status || 'Active'),
+        outstanding: r2(num(r.balance)),
+        unique_ledger_code: String(r.unique_ledger_code || ''),
+      });
+    }
+  }
+  return { matches };
+}));
+
 app.get('/api/reports/trial-balance', h(() => db.prepare(`SELECT * FROM (${LEDGER_BAL}) WHERE ABS(balance) > 0.004 ORDER BY group_name, name`).all()));
 
 app.get('/api/reports/outstanding', h((req) => {

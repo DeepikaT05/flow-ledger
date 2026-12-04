@@ -17,6 +17,10 @@ interface Acc {
   account_no?: string; approval_status?: string; approval_remarks?: string;
 }
 interface Entry { source: 'BILL' | 'VOUCHER'; source_id: number; date: string; vtype: string; vno: string; debit: number; credit: number; narration: string; against: string }
+interface CrossCompanyMatch {
+  company_id: number; company_name: string; company_code: string; ledger_name: string;
+  approval_status: string; outstanding: number; unique_ledger_code: string;
+}
 
 const f2 = (n: unknown) => Number(n ?? 0).toFixed(2);
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -188,6 +192,7 @@ export async function allLedgers() {
       <div class="la-filter-bar" style="display:none"></div>
       <div class="la-cols"><span></span><span>DEBIT</span><span>CREDIT</span></div>
       <div class="la-rows"></div>
+      <div class="la-cross-panel" style="display:none"></div>
       <div class="la-panels">
         <div class="addr"><div class="cap">Address</div><div class="body"></div></div>
         <div class="cur"><div class="cap">Current Status</div><div class="body"></div>
@@ -217,7 +222,7 @@ export async function allLedgers() {
   };
 
   const load = async () => {
-    all = await api<Acc[]>(`/reports/ledger-accounts?upto=${upto}&include_shared=1`);
+    all = await api<Acc[]>(`/reports/ledger-accounts?upto=${upto}`);
     filter();
   };
 
@@ -302,10 +307,11 @@ export async function allLedgers() {
   }
 
   let statusSeq = 0;
+  let crossSeq = 0;
   function draw() {
     (screen.querySelector('.upto') as HTMLElement).textContent = `Upto : ${dmy(upto)}`;
-    rowsBox.innerHTML = view.map((a, i) => `<div class="r${i === sel ? ' sel' : ''}${a.has_due ? ' due' : ''}${CASH_BANK.includes(a.group_name) ? ' cb' : ''}${a.is_readonly ? ' shared-co' : ''}" data-i="${i}">
-      <span class="nm"><span class="nm-txt">${creditDot(creditStatus(a))}${a.unique_ledger_code ? `<span class="lc-tag">${esc(a.unique_ledger_code)}</span>` : ''}${esc(a.name.toUpperCase())}</span><span style="display:inline-flex;gap:4px;align-items:center;flex-shrink:0;">${ledgerRowStatusTag(a.approval_status)}${a.is_readonly ? `<span class="co-tag" title="View-only from ${esc(a.company_name || '')}">🔒 ${esc(a.company_code || a.company_short || a.company_name || '')}</span>` : ''}</span></span><span class="st">${esc((a.city ?? '').toUpperCase())}</span>
+    rowsBox.innerHTML = view.map((a, i) => `<div class="r${i === sel ? ' sel' : ''}${a.has_due ? ' due' : ''}${CASH_BANK.includes(a.group_name) ? ' cb' : ''}" data-i="${i}">
+      <span class="nm"><span class="nm-txt">${creditDot(creditStatus(a))}${a.unique_ledger_code ? `<span class="lc-tag">${esc(a.unique_ledger_code)}</span>` : ''}${esc(a.name.toUpperCase())}</span><span style="display:inline-flex;gap:4px;align-items:center;flex-shrink:0;">${ledgerRowStatusTag(a.approval_status)}</span></span><span class="st">${esc((a.city ?? '').toUpperCase())}</span>
       <span class="n">${a.balance > 0.004 ? f2(a.balance) : ''}</span><span class="n">${a.balance < -0.004 ? f2(-a.balance) : ''}</span></div>`).join('');
     rowsBox.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
     const a = view[sel];
@@ -314,21 +320,39 @@ export async function allLedgers() {
     if (topStEl) topStEl.innerHTML = a ? ledgerStatusPill(a.approval_status, true) : '';
     const crossEl = screen.querySelector('.la-cross-os') as HTMLElement | null;
     if (crossEl) {
-      const key = a ? a.name.trim().toUpperCase() : '';
-      const matches = key ? all.filter((x) => x.name.trim().toUpperCase() === key) : [];
-      if (matches.length > 1) {
-        const totalBal = r2(matches.reduce((s, x) => s + Number(x.balance || 0), 0));
-        const parts = matches.map((x) => {
-          const label = x.company_code || x.company_short || x.company_name || 'Co';
-          const amt = drcr(x.balance) || '0.00';
-          return `<span class="co-os-item${!x.is_readonly ? ' own' : ''}"><b>${esc(label)}:</b> ${esc(amt)}</span>`;
-        }).join('');
-        crossEl.innerHTML = `${parts}<span class="co-os-tot"><b>Total:</b> ${esc(drcr(totalBal) || '0.00')}</span>`;
-        crossEl.style.display = 'inline-flex';
-      } else {
-        crossEl.innerHTML = '';
-        crossEl.style.display = 'none';
-      }
+      crossEl.innerHTML = '';
+      crossEl.style.display = 'none';
+    }
+    const crossPanel = screen.querySelector('.la-cross-panel') as HTMLElement | null;
+    const cSeq = ++crossSeq;
+    if (!a || !a.name.trim()) {
+      if (crossPanel) { crossPanel.innerHTML = ''; crossPanel.style.display = 'none'; }
+    } else {
+      setTimeout(() => {
+        if (cSeq !== crossSeq) return;
+        api<{ matches: CrossCompanyMatch[] }>(`/reports/cross-company-ledger?name=${encodeURIComponent(a.name.trim())}&upto=${upto}`).then((res) => {
+          if (cSeq !== crossSeq || !crossPanel) return;
+          if (!res.matches.length) {
+            crossPanel.innerHTML = '';
+            crossPanel.style.display = 'none';
+            return;
+          }
+          crossPanel.innerHTML = `
+            <div class="la-cross-hdr">OTHER COMPANIES — MATCHING LEDGER (READ ONLY)</div>
+            <table class="la-cross-tbl">
+              <thead><tr><th>Company Name</th><th>Ledger Name</th><th>Status</th><th class="n">Outstanding</th></tr></thead>
+              <tbody>${res.matches.map((m) => `<tr>
+                <td>${esc(m.company_name)}</td>
+                <td>${esc(m.ledger_name.toUpperCase())}</td>
+                <td>${ledgerStatusPill(m.approval_status, true)}</td>
+                <td class="n">${esc(drcr(m.outstanding) || '0.00')}</td>
+              </tr>`).join('')}</tbody>
+            </table>`;
+          crossPanel.style.display = '';
+        }).catch(() => {
+          if (cSeq === crossSeq && crossPanel) { crossPanel.innerHTML = ''; crossPanel.style.display = 'none'; }
+        });
+      }, 90);
     }
     let det: Record<string, string> = {};
     if (a?.details) {
@@ -465,6 +489,7 @@ export async function ledgerAlteration(group?: string, mode: 'modify' | 'delete'
       <div class="la-filter-bar" style="display:none"></div>
       <div class="la-cols"><span></span><span></span><span>DEBIT</span><span>CREDIT</span></div>
       <div class="la-rows"></div>
+      <div class="la-cross-panel" style="display:none"></div>
       <div class="la-panels">
         <div class="addr"><div class="cap">Address</div><div class="body"></div></div>
         <div class="cur"><div class="cap">Current Status</div><div class="body"></div>
