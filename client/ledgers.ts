@@ -14,7 +14,7 @@ interface Acc {
   id: number; name: string; city: string; address: string; phone: string; gstin: string; state: string; group_name: string;
   opening: number; debit: number; credit: number; balance: number; has_due: boolean; details?: string; credit_limit?: number;
   company_id?: number; company_name?: string; company_short?: string; company_code?: string; ledger_code?: string; unique_ledger_code?: string; is_readonly?: boolean;
-  account_no?: string; approval_status?: string; approval_remarks?: string;
+  account_no?: string; approval_status?: string; approval_remarks?: string; show_closing?: boolean;
 }
 interface Entry { source: 'BILL' | 'VOUCHER'; source_id: number; date: string; vtype: string; vno: string; debit: number; credit: number; narration: string; against: string }
 interface CrossCompanyMatch {
@@ -180,8 +180,9 @@ function openLedgerFilterModal(
 
 // ------------------------------------------------------------------ LEDGER ACCOUNTS
 export async function allLedgers() {
-  let upto = today();
   const company = await api<any>('/company');
+  const t = today();
+  let upto = company.fy_end && t > company.fy_end ? company.fy_end : company.fy_start && t < company.fy_start ? company.fy_start : t;
   const w = openWin('LEDGER ACCOUNTS', 'full', '');
   w.el.classList.add('marg');
   w.setFoot('<span><b>Alt+F1</b>-Others</span><span><b>F2</b>-Date</span><span><b>F3</b>-Edit</span><span><b>+</b>-Envelope</span><span><b>F4</b>-Interest</span><span><b>F6</b>-Adjust</span><span><b>F8</b>-PDC</span><span><b>Tab</b>-Search</span><span><b>F10</b>-Filter</span><span><b>Ctrl+F1</b>-Summary</span><span><b>Alt+X</b>-Excel</span><span><b>Alt+P</b>-PDF</span>');
@@ -377,12 +378,12 @@ export async function allLedgers() {
     (screen.querySelector('.cur .body') as HTMLElement).innerHTML = !a ? '' : `
       <div class="kv"><span>Code &nbsp;&nbsp;&nbsp;:</span><b>${esc(a.unique_ledger_code || '—')}</b> <span style="font-size:11px;color:#555;">(${esc(a.company_code || '—')} / ${esc(a.ledger_code || '—')})</span></div>
       <div class="kv"><span>A/c No. :</span><b>${esc(a.account_no || '—')}</b></div>
-      <div class="kv"><span>Opening :</span><b>${drcr(a.opening)}</b></div>
+      <div class="kv"><span>Opening :</span><b>${drcr(a.opening) || '0.00'}</b></div>
       <div class="kv"><span>Debit &nbsp;&nbsp;:</span><b>${f2(a.debit)} Dr</b></div>
       <div class="kv"><span>Credit &nbsp;:</span><b>${f2(a.credit)} Cr</b></div>
-      <div class="kv"><span>Balance :</span><b>${drcr(a.balance)}</b></div>
+      ${a.show_closing !== false ? `<div class="kv"><span>Closing :</span><b>${drcr(a.balance) || '0.00'}</b></div>` : ''}
       <div class="kv"><span>Cr.Limit:</span><b>${a.credit_limit ? money(a.credit_limit) : '0.00'}</b>${creditBadge(creditStatus(a))}</div>
-      <div class="kv"><span>Net &nbsp;&nbsp;&nbsp;&nbsp;:</span><b>${drcr(a.balance)}</b></div>
+      ${a.show_closing !== false ? `<div class="kv"><span>Net &nbsp;&nbsp;&nbsp;&nbsp;:</span><b>${drcr(a.balance) || '0.00'}</b></div>` : ''}
       <div class="kv"><span>Type &nbsp;&nbsp;&nbsp;:</span><b>${esc(a.group_name)}</b></div>`;
     const panel = screen.querySelector('.rv-status') as HTMLElement;
     const seq = ++statusSeq;
@@ -661,12 +662,12 @@ export async function ledgerAlteration(group?: string, mode: 'modify' | 'delete'
     (screen.querySelector('.cur .body') as HTMLElement).innerHTML = !a ? '' : `
       <div class="kv"><span>Code &nbsp;&nbsp;&nbsp;:</span><b>${esc(a.unique_ledger_code || '—')}</b> <span style="font-size:11px;color:#555;">(${esc(a.company_code || '—')} / ${esc(a.ledger_code || '—')})</span></div>
       <div class="kv"><span>A/c No. :</span><b>${esc(a.account_no || '—')}</b></div>
-      <div class="kv"><span>Opening :</span><b>${drcr(a.opening)}</b></div>
+      <div class="kv"><span>Opening :</span><b>${drcr(a.opening) || '0.00'}</b></div>
       <div class="kv"><span>Debit &nbsp;&nbsp;:</span><b>${f2(a.debit)} Dr</b></div>
       <div class="kv"><span>Credit &nbsp;:</span><b>${f2(a.credit)} Cr</b></div>
-      <div class="kv"><span>Balance :</span><b>${drcr(a.balance)}</b></div>
+      ${a.show_closing !== false ? `<div class="kv"><span>Closing :</span><b>${drcr(a.balance) || '0.00'}</b></div>` : ''}
       <div class="kv"><span>Cr.Limit:</span><b>${a.credit_limit ? money(a.credit_limit) : '0.00'}</b>${creditBadge(creditStatus(a))}</div>
-      <div class="kv"><span>Net &nbsp;&nbsp;&nbsp;&nbsp;:</span><b>${drcr(a.balance)}</b></div>
+      ${a.show_closing !== false ? `<div class="kv"><span>Net &nbsp;&nbsp;&nbsp;&nbsp;:</span><b>${drcr(a.balance) || '0.00'}</b></div>` : ''}
       <div class="kv"><span>Type &nbsp;&nbsp;&nbsp;:</span><b>${esc(a.group_name)}</b></div>`;
     const panel = screen.querySelector('.rv-status') as HTMLElement;
     const seq = ++statusSeq;

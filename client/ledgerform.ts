@@ -684,8 +684,8 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
               <span class="lf-v">
                 ${sel('balancing_method', ['Bill by Bill', 'On Account', 'FIFO'], '125px')}
                 <span class="lf-sub">Opening:</span>
-                <input data-k="opening" class="lf-num" value="${esc(v.opening)}" autocomplete="off" style="width:110px;text-align:right"${ro}>
-                ${sel('opening_type', ['Dr', 'Cr'], '56px')}
+                <input data-k="opening" class="lf-num" value="${esc(v.opening)}" autocomplete="off" style="width:110px;text-align:right"${ro || (cur as any).opening_locked ? ' readonly' : ''}>
+                ${(cur as any).opening_locked ? `<select data-k="opening_type" style="width:56px" disabled><option value="${esc(v.opening_type)}" selected>${esc(v.opening_type)}</option></select><span style="font-size:11px;color:#0f766e;margin-left:4px;">(Carried forward)</span>` : sel('opening_type', ['Dr', 'Cr'], '56px')}
               </span>
             </div>
             <div class="lf-row split">

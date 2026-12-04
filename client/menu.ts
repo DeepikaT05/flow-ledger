@@ -925,6 +925,7 @@ export const MENU: MenuItem[] = [
     label: 'Books', hot: 'B', children: [
       { label: 'Cash & Bank Book', hot: 'C', action: 'report.cashbank' },
       { label: 'All Ledgers', hot: 'A', shortcut: 'ALT+L', action: 'report.ledger' },
+      { label: 'Carry Forward Balances', hot: 'F', action: 'books.carryforward' },
       {
         label: 'Entry Books', hot: 'E', children: [
           { label: 'Day Book', hot: 'D', action: 'report.daybook' },

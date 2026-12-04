@@ -141,6 +141,28 @@ CREATE TABLE IF NOT EXISTS company_years (
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, fy_start TEXT NOT NULL, fy_end TEXT NOT NULL,
   backup_upto TEXT, freez_upto TEXT
 );
+CREATE TABLE IF NOT EXISTS ledger_year_openings (
+  id INTEGER PRIMARY KEY,
+  year_id INTEGER NOT NULL REFERENCES company_years(id) ON DELETE CASCADE,
+  ledger_id INTEGER NOT NULL REFERENCES ledgers(id) ON DELETE CASCADE,
+  opening REAL NOT NULL DEFAULT 0,
+  opening_type TEXT NOT NULL DEFAULT 'Dr' CHECK (opening_type IN ('Dr','Cr')),
+  source_year_id INTEGER REFERENCES company_years(id) ON DELETE SET NULL,
+  carried_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  UNIQUE(year_id, ledger_id)
+);
+CREATE INDEX IF NOT EXISTS ix_lyo_year ON ledger_year_openings(year_id);
+CREATE TABLE IF NOT EXISTS carry_forward_logs (
+  id INTEGER PRIMARY KEY,
+  from_year_id INTEGER NOT NULL REFERENCES company_years(id) ON DELETE CASCADE,
+  to_year_id INTEGER NOT NULL REFERENCES company_years(id) ON DELETE CASCADE,
+  ledgers_count INTEGER NOT NULL DEFAULT 0,
+  mode TEXT NOT NULL DEFAULT 'AUTO',
+  performed_by_id INTEGER NOT NULL DEFAULT 0,
+  performed_by_name TEXT NOT NULL DEFAULT '',
+  performed_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  notes TEXT NOT NULL DEFAULT ''
+);
 CREATE INDEX IF NOT EXISTS ix_batch_item ON batches(item_id);
 -- RECEIPT bill adjustment: which sale bills a receipt settles (Adj Ref), or an on-account New Ref (bill_id NULL).
 CREATE TABLE IF NOT EXISTS voucher_adjustments (

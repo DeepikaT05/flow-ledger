@@ -347,8 +347,8 @@ async function newYear(c: Company) {
   if (!isSuper()) { toast('Only SuperAdmin can create a financial year', true); return; }
   if (!(await confirmBox(`Create the next financial year for ${c.name} ?`, false))) return;
   try {
-    const r = await api<{ code: string; fy_start: string; fy_end: string }>(`/companies/${c.id}/new-year`, { method: 'POST' });
-    await alertBox(`Year ${r.code} created : ${dmy(r.fy_start)} to ${dmy(r.fy_end)}`);
+    const r = await api<{ code: string; fy_start: string; fy_end: string; carried_ledgers?: number }>(`/companies/${c.id}/new-year`, { method: 'POST' });
+    await alertBox(`Year ${r.code} created : ${dmy(r.fy_start)} to ${dmy(r.fy_end)}${r.carried_ledgers !== undefined ? `\nCarried forward opening balances for ${r.carried_ledgers} ledgers.` : ''}`);
   } catch (e) { toast((e as Error).message, true); }
 }
 

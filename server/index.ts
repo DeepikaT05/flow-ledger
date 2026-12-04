@@ -40,17 +40,138 @@ const STOCK_SQL = `
                 WHERE bi.item_id=i.id AND b.type IN (${OUT_TYPES})),0) AS stock
   FROM items i`;
 
-// ---------------------------------------------------------------- company / groups
+// ---------------------------------------------------------------- company / groups / financial years
+interface YearRow { id: number; code: string; fy_start: string; fy_end: string; backup_upto: string | null; freez_upto: string | null }
+
+function ensureCarryForwardTables(d: typeof db) {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS ledger_year_openings (
+      id INTEGER PRIMARY KEY,
+      year_id INTEGER NOT NULL REFERENCES company_years(id) ON DELETE CASCADE,
+      ledger_id INTEGER NOT NULL REFERENCES ledgers(id) ON DELETE CASCADE,
+      opening REAL NOT NULL DEFAULT 0,
+      opening_type TEXT NOT NULL DEFAULT 'Dr' CHECK (opening_type IN ('Dr','Cr')),
+      source_year_id INTEGER REFERENCES company_years(id) ON DELETE SET NULL,
+      carried_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      UNIQUE(year_id, ledger_id)
+    );
+    CREATE INDEX IF NOT EXISTS ix_lyo_year ON ledger_year_openings(year_id);
+    CREATE TABLE IF NOT EXISTS carry_forward_logs (
+      id INTEGER PRIMARY KEY,
+      from_year_id INTEGER NOT NULL REFERENCES company_years(id) ON DELETE CASCADE,
+      to_year_id INTEGER NOT NULL REFERENCES company_years(id) ON DELETE CASCADE,
+      ledgers_count INTEGER NOT NULL DEFAULT 0,
+      mode TEXT NOT NULL DEFAULT 'AUTO',
+      performed_by_id INTEGER NOT NULL DEFAULT 0,
+      performed_by_name TEXT NOT NULL DEFAULT '',
+      performed_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      notes TEXT NOT NULL DEFAULT ''
+    );
+  `);
+}
+
+function activeYearContext(d: typeof db, yearId?: number) {
+  ensureCarryForwardTables(d);
+  const years = d.prepare('SELECT * FROM company_years ORDER BY fy_start ASC, id ASC').all() as unknown as YearRow[];
+  const idx = years.length ? Math.max(0, yearId ? years.findIndex((x) => Number(x.id) === Number(yearId)) : years.length - 1) : -1;
+  const year = idx >= 0 ? years[idx] : undefined;
+  const hasCarried = year ? !!(d.prepare('SELECT 1 FROM ledger_year_openings WHERE year_id=? LIMIT 1').get(year.id)) : false;
+  return {
+    years,
+    year,
+    index: idx,
+    isEarliest: idx <= 0,
+    isLatest: idx === years.length - 1,
+    hasPrev: idx > 0,
+    hasNext: idx >= 0 && idx < years.length - 1,
+    prevYear: idx > 0 ? years[idx - 1] : undefined,
+    fyStart: year?.fy_start ?? '0000-01-01',
+    fyEnd: year?.fy_end ?? '9999-12-31',
+    hasCarried,
+  };
+}
+
+function yearOpeningMap(d: typeof db, ctx: ReturnType<typeof activeYearContext>) {
+  const map = new Map<number, { opening: number; opening_type: 'Dr' | 'Cr'; signed: number }>();
+  if (!ctx.year || ctx.isEarliest) return map;
+  const rows = d.prepare('SELECT ledger_id, opening, opening_type FROM ledger_year_openings WHERE year_id=?')
+    .all(ctx.year.id) as Array<{ ledger_id: number; opening: number; opening_type: string }>;
+  for (const r of rows) {
+    const t = r.opening_type === 'Cr' ? 'Cr' : 'Dr';
+    const v = num(r.opening);
+    map.set(Number(r.ledger_id), { opening: v, opening_type: t, signed: t === 'Dr' ? v : -v });
+  }
+  return map;
+}
+
+function carryForwardYear(
+  d: typeof db,
+  fromYearId: number,
+  toYearId: number,
+  actor: { userId: number; name: string },
+  mode: 'AUTO' | 'RECALCULATE' = 'AUTO',
+  notes = '',
+) {
+  ensureCarryForwardTables(d);
+  const fromYear = d.prepare('SELECT * FROM company_years WHERE id=?').get(fromYearId) as YearRow | undefined;
+  const toYear = d.prepare('SELECT * FROM company_years WHERE id=?').get(toYearId) as YearRow | undefined;
+  if (!fromYear || !toYear) throw new Error('Financial year not found for carry forward');
+  if (fromYear.id === toYear.id) throw new Error('Source and target financial years must be different');
+  if (fromYear.fy_end >= toYear.fy_start) throw new Error('Target financial year must start after source financial year');
+
+  const fromCtx = activeYearContext(d, fromYear.id);
+  const fromMap = yearOpeningMap(d, fromCtx);
+  const ledgers = d.prepare('SELECT id, opening, opening_type FROM ledgers').all() as Array<{ id: number; opening: number; opening_type: string }>;
+  const netRows = d.prepare('SELECT ledger_id, COALESCE(SUM(debit - credit), 0) AS net FROM ledger_entries WHERE date>=? AND date<=? GROUP BY ledger_id')
+    .all(fromYear.fy_start, fromYear.fy_end) as Array<{ ledger_id: number; net: number }>;
+  const netMap = new Map(netRows.map((x) => [Number(x.ledger_id), num(x.net)]));
+
+  const upsert = d.prepare(`
+    INSERT INTO ledger_year_openings (year_id, ledger_id, opening, opening_type, source_year_id, carried_at)
+    VALUES (?, ?, ?, ?, ?, datetime('now','localtime'))
+    ON CONFLICT(year_id, ledger_id) DO UPDATE SET
+      opening = excluded.opening,
+      opening_type = excluded.opening_type,
+      source_year_id = excluded.source_year_id,
+      carried_at = excluded.carried_at
+  `);
+
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    for (const l of ledgers) {
+      const openSigned = fromCtx.isEarliest
+        ? (l.opening_type === 'Cr' ? -num(l.opening) : num(l.opening))
+        : (fromMap.get(Number(l.id))?.signed ?? 0);
+      const closingSigned = r2(openSigned + (netMap.get(Number(l.id)) ?? 0));
+      const absOpen = Math.abs(closingSigned);
+      const openType = closingSigned >= 0 ? 'Dr' : 'Cr';
+      upsert.run(toYear.id, l.id, absOpen, openType, fromYear.id);
+    }
+    d.prepare(`INSERT INTO carry_forward_logs (from_year_id, to_year_id, ledgers_count, mode, performed_by_id, performed_by_name, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(fromYear.id, toYear.id, ledgers.length, mode, actor.userId, actor.name, notes || `Carried forward ${fromYear.code} -> ${toYear.code}`);
+    d.exec('COMMIT');
+    return { ledgers_count: ledgers.length, from_year: fromYear, to_year: toYear };
+  } catch (e) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw e;
+  }
+}
+
 // The open company, with fy_start / fy_end of the year chosen on SELECT TO EXECUTE.
 app.get('/api/company', h((req) => {
   const c = db.prepare('SELECT * FROM company WHERE id=1').get() as Row;
-  const y = db.prepare('SELECT * FROM company_years WHERE id=?').get(authOf(req).yearId ?? -1) as Row | undefined;
+  const ctx = activeYearContext(db, authOf(req).yearId);
+  const y = ctx.year;
   // COMPANY CREATION's Working Style / Selection decide how batches are taken in bills.
   const sysCo = companyRow(authOf(req).companyId);
   const det = JSON.parse(String((sysCo as { details?: string } | undefined)?.details ?? '{}')) as Record<string, string>;
   const style = det.style_alt || 'Self-Secondary';
   return { ...c, company_id: authOf(req).companyId, company_code: sysCo?.company_code ?? '', working_style: style, business_type: det.business ?? '',
-    ...(y ? { fy_start: y.fy_start, fy_end: y.fy_end, year_code: y.code } : {}) };
+    ...(y ? {
+      year_id: y.id, fy_start: y.fy_start, fy_end: y.fy_end, year_code: y.code,
+      is_earliest_year: ctx.isEarliest, is_latest_year: ctx.isLatest, has_prev_year: ctx.hasPrev, has_next_year: ctx.hasNext,
+    } : {}) };
 }));
 app.put('/api/company', h((req) => {
   const sysCo = companyRow(authOf(req).companyId);
@@ -250,17 +371,48 @@ app.get('/api/companies/export/all', (req, res) => {
     res.send(allCompaniesZip(list));
   } catch (e) { res.status(400).json({ error: (e as Error).message }); }
 });
-/** E — NEW FINANCIAL YEAR: adds the year after the latest one. */
+/** E — NEW FINANCIAL YEAR: adds the year after the latest one and carries forward closing balances. */
 app.post('/api/companies/:id/new-year', h((req) => {
   const c = companyRow(req.params.id);
   if (!c) throw new Error('Company not found');
   const d = companyDb(c);
-  const last = d.prepare('SELECT fy_end FROM company_years ORDER BY fy_end DESC LIMIT 1').get() as { fy_end: string };
+  ensureCarryForwardTables(d);
+  const last = d.prepare('SELECT * FROM company_years ORDER BY fy_end DESC LIMIT 1').get() as unknown as YearRow;
   const y = Number(last.fy_end.slice(0, 4));
   const n = (d.prepare('SELECT COUNT(*) AS n FROM company_years').get() as { n: number }).n;
   const code = `A${String(n + 1).padStart(2, '0')}`;
-  d.prepare('INSERT INTO company_years (code,fy_start,fy_end) VALUES (?,?,?)').run(code, `${y}-04-01`, `${y + 1}-03-31`);
-  return { code, fy_start: `${y}-04-01`, fy_end: `${y + 1}-03-31` };
+  const fyStart = `${y}-04-01`;
+  const fyEnd = `${y + 1}-03-31`;
+  const ins = d.prepare('INSERT INTO company_years (code,fy_start,fy_end) VALUES (?,?,?)').run(code, fyStart, fyEnd);
+  const newYearId = Number(ins.lastInsertRowid);
+  const cf = carryForwardYear(d, Number(last.id), newYearId, authOf(req), 'AUTO', `Automatic carry forward from ${last.code} to ${code}`);
+  return { id: newYearId, code, fy_start: fyStart, fy_end: fyEnd, carried_ledgers: cf.ledgers_count };
+}));
+app.get('/api/years/carry-forward-info', h((req) => {
+  const ctx = activeYearContext(db, authOf(req).yearId);
+  const years = ctx.years.map((y, idx) => {
+    const cnt = (db.prepare('SELECT COUNT(*) AS n FROM ledger_year_openings WHERE year_id=?').get(y.id) as { n: number }).n;
+    return { ...y, is_earliest: idx === 0, carried_count: cnt };
+  });
+  const logs = db.prepare(`
+    SELECT cfl.*, fy.code AS from_code, fy.fy_start AS from_start, fy.fy_end AS from_end,
+           ty.code AS to_code, ty.fy_start AS to_start, ty.fy_end AS to_end
+    FROM carry_forward_logs cfl
+    JOIN company_years fy ON fy.id = cfl.from_year_id
+    JOIN company_years ty ON ty.id = cfl.to_year_id
+    ORDER BY cfl.id DESC
+    LIMIT 50
+  `).all();
+  return { years, active_year_id: ctx.year?.id ?? null, logs };
+}));
+app.post('/api/years/carry-forward', h((req) => {
+  const ctx = activeYearContext(db, authOf(req).yearId);
+  const toId = Number(req.body?.to_year_id || ctx.year?.id || 0);
+  const toIdx = ctx.years.findIndex((y) => Number(y.id) === toId);
+  if (toIdx <= 0) throw new Error('Select a financial year that has a previous financial year to carry forward from');
+  const fromId = Number(req.body?.from_year_id || ctx.years[toIdx - 1].id);
+  const notes = String(req.body?.notes ?? '').trim();
+  return carryForwardYear(db, fromId, toId, authOf(req), 'RECALCULATE', notes);
 }));
 /** MARG GATEWAY: open a company for this session. */
 app.post('/api/session/company', h((req) => {
@@ -350,10 +502,27 @@ app.get('/api/ledgers/next-code', h((req) => {
   return previewNextLedgerCodes(companyId);
 }));
 app.get('/api/ledgers/:id', h((req) => {
-  const r = resolveLedgerReadDb(req).prepare(`${LEDGER_BAL} WHERE l.id=?`).get(req.params.id) as Row | undefined;
+  const rdb = resolveLedgerReadDb(req);
+  const r = rdb.prepare(`${LEDGER_BAL} WHERE l.id=?`).get(req.params.id) as Row | undefined;
   if (!r) return r;
   const c = companyRow(r.company_id ?? authOf(req).companyId);
-  return { ...r, company_code: c?.company_code ?? '' };
+  const ctx = activeYearContext(rdb, authOf(req).yearId);
+  if (!ctx.isEarliest && ctx.year) {
+    const o = rdb.prepare('SELECT opening, opening_type FROM ledger_year_openings WHERE year_id=? AND ledger_id=?')
+      .get(ctx.year.id, req.params.id) as { opening: number; opening_type: string } | undefined;
+    const openSigned = o ? (o.opening_type === 'Cr' ? -num(o.opening) : num(o.opening)) : 0;
+    const net = rdb.prepare('SELECT COALESCE(SUM(debit - credit), 0) AS s FROM ledger_entries WHERE ledger_id=? AND date>=? AND date<=?')
+      .get(req.params.id, ctx.fyStart, ctx.fyEnd) as { s: number };
+    return {
+      ...r,
+      opening: o ? num(o.opening) : 0,
+      opening_type: o?.opening_type ?? 'Dr',
+      balance: r2(openSigned + num(net.s)),
+      opening_locked: !!o,
+      company_code: c?.company_code ?? '',
+    };
+  }
+  return { ...r, opening_locked: false, company_code: c?.company_code ?? '' };
 }));
 
 function ledgerDetails(b: Row, old = '{}'): string {
@@ -400,6 +569,11 @@ app.post('/api/ledgers', h((req) => {
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Pending Approval',?,?,datetime('now','localtime'),'')`)
       .run(...args, det, c.company_id, c.ledger_code, c.unique_ledger_code, a.userId, a.name);
     const lid = Number(r.lastInsertRowid);
+    const ctx = activeYearContext(db, a.yearId);
+    if (!ctx.isEarliest && ctx.year) {
+      db.prepare(`INSERT OR IGNORE INTO ledger_year_openings (year_id, ledger_id, opening, opening_type) VALUES (?, ?, ?, ?)`)
+        .run(ctx.year.id, lid, num(req.body?.opening), req.body?.opening_type === 'Cr' ? 'Cr' : 'Dr');
+    }
     db.prepare(`INSERT INTO ledger_approval_history (ledger_id,previous_status,new_status,action_by_id,action_by_name,remarks)
       VALUES (?,'','Pending Approval',?,?,?)`).run(lid, a.userId, a.name, 'Ledger created — awaiting SuperAdmin approval');
     return lid;
@@ -420,6 +594,11 @@ app.put('/api/ledgers/:id', h((req) => {
   if (req.body?.approval_status !== undefined && String(req.body.approval_status) !== String(cur.approval_status ?? 'Active')) {
     throw new Error('Only SuperAdmin can change approval status via the Ledger Approvals panel');
   }
+  const a = authOf(req);
+  const ctx = activeYearContext(targetDb, a.yearId);
+  const hasCarriedOpening = !ctx.isEarliest && ctx.year
+    ? !!targetDb.prepare('SELECT 1 FROM ledger_year_openings WHERE year_id=? AND ledger_id=?').get(ctx.year.id, Number(cur.id))
+    : false;
   const merged: Row = {
     name: req.body.name !== undefined ? req.body.name : cur.name,
     group_id: req.body.group_id !== undefined ? req.body.group_id : cur.group_id,
@@ -428,13 +607,12 @@ app.put('/api/ledgers/:id', h((req) => {
     phone: req.body.phone !== undefined ? req.body.phone : (cur.phone ?? ''),
     gstin: req.body.gstin !== undefined ? req.body.gstin : (cur.gstin ?? ''),
     state: req.body.state !== undefined ? req.body.state : (cur.state ?? ''),
-    opening: req.body.opening !== undefined ? req.body.opening : (cur.opening ?? 0),
-    opening_type: req.body.opening_type !== undefined ? req.body.opening_type : (cur.opening_type ?? 'Dr'),
+    opening: hasCarriedOpening ? cur.opening : (req.body.opening !== undefined ? req.body.opening : (cur.opening ?? 0)),
+    opening_type: hasCarriedOpening ? cur.opening_type : (req.body.opening_type !== undefined ? req.body.opening_type : (cur.opening_type ?? 'Dr')),
     credit_limit: req.body.credit_limit !== undefined ? req.body.credit_limit : (cur.credit_limit ?? 0),
     account_no: req.body.account_no !== undefined ? req.body.account_no : (cur.account_no ?? ''),
   };
   const details = ledgerDetails(req.body, (cur.details as string) || '{}');
-  const a = authOf(req);
   const resubmit = cur.approval_status === 'Changes Requested';
   targetDb.exec('BEGIN IMMEDIATE');
   try {
@@ -1746,22 +1924,30 @@ app.get('/api/reports/ledger/:id', h((req) => {
   const { from = '0000-01-01', to = '9999-12-31' } = req.query as Record<string, string>;
   const l = rdb.prepare(`${LEDGER_BAL} WHERE l.id=?`).get(req.params.id) as Row & { opening: number; opening_type: string };
   if (!l) throw new Error('Ledger not found');
-  const base = l.opening_type === 'Dr' ? l.opening : -l.opening;
-  const prior = rdb.prepare('SELECT COALESCE(SUM(debit-credit),0) AS s FROM ledger_entries WHERE ledger_id=? AND date<?').get(req.params.id, from) as { s: number };
+  const ctx = activeYearContext(rdb, authOf(req).yearId);
+  const effFrom = from > ctx.fyStart ? from : ctx.fyStart;
+  const effTo = to < ctx.fyEnd ? to : ctx.fyEnd;
+  let base = l.opening_type === 'Dr' ? l.opening : -l.opening;
+  if (!ctx.isEarliest && ctx.year) {
+    const o = rdb.prepare('SELECT opening, opening_type FROM ledger_year_openings WHERE year_id=? AND ledger_id=?')
+      .get(ctx.year.id, req.params.id) as { opening: number; opening_type: string } | undefined;
+    base = o ? (o.opening_type === 'Cr' ? -num(o.opening) : num(o.opening)) : 0;
+  }
+  const prior = rdb.prepare('SELECT COALESCE(SUM(debit-credit),0) AS s FROM ledger_entries WHERE ledger_id=? AND date>=? AND date<?')
+    .get(req.params.id, ctx.fyStart, effFrom) as { s: number };
   const rows = rdb.prepare(`SELECT e.*, (SELECT GROUP_CONCAT(l2.name, ', ') FROM ledger_entries e2 JOIN ledgers l2 ON l2.id=e2.ledger_id
       WHERE e2.source=e.source AND e2.source_id=e.source_id AND e2.ledger_id<>e.ledger_id) AS against
-    FROM ledger_entries e WHERE ledger_id=? AND date BETWEEN ? AND ? ORDER BY date, id`).all(req.params.id, from, to);
-  return { ledger: l, opening: r2(base + prior.s), rows };
+    FROM ledger_entries e WHERE ledger_id=? AND date BETWEEN ? AND ? ORDER BY date, id`).all(req.params.id, effFrom, effTo);
+  return { ledger: { ...l, opening: Math.abs(base), opening_type: base >= 0 ? 'Dr' : 'Cr' }, opening: r2(base + prior.s), rows };
 }));
 
 // LEDGER ACCOUNTS (All Ledgers, Alt+L): every ledger with its opening, debit, credit and
-// balance up to a date, plus whether it has unpaid credit sale bills (shown in red).
-// Also merges view-only ledgers from other companies permitted by SuperAdmin.
+// balance up to a date within the active financial year, plus whether it has unpaid credit sale bills.
 const LEDGER_ACCOUNTS_SQL = `SELECT l.id, l.name, l.city, l.address, l.phone, l.gstin, l.state, l.details, l.credit_limit,
     l.company_id, l.ledger_code, l.unique_ledger_code, l.account_no, l.approval_status, l.approval_remarks, g.name AS group_name,
     (CASE WHEN l.opening_type='Dr' THEN l.opening ELSE -l.opening END) AS opening,
-    COALESCE((SELECT SUM(debit) FROM ledger_entries e WHERE e.ledger_id=l.id AND e.date<=?),0) AS debit,
-    COALESCE((SELECT SUM(credit) FROM ledger_entries e WHERE e.ledger_id=l.id AND e.date<=?),0) AS credit,
+    COALESCE((SELECT SUM(debit) FROM ledger_entries e WHERE e.ledger_id=l.id AND e.date>=? AND e.date<=?),0) AS debit,
+    COALESCE((SELECT SUM(credit) FROM ledger_entries e WHERE e.ledger_id=l.id AND e.date>=? AND e.date<=?),0) AS credit,
     EXISTS (SELECT 1 FROM bills b WHERE b.party_id=l.id AND b.type='SALE' AND b.mode<>'CASH' AND b.date<=?
       AND b.net - COALESCE((SELECT SUM(amount) FROM bill_payments WHERE bill_id=b.id),0)
                 - COALESCE((SELECT SUM(amount) FROM voucher_adjustments WHERE bill_id=b.id),0)
@@ -1770,27 +1956,44 @@ const LEDGER_ACCOUNTS_SQL = `SELECT l.id, l.name, l.city, l.address, l.phone, l.
   ORDER BY CASE WHEN g.name IN ('Cash-in-hand','Bank Accounts') THEN 0 ELSE 1 END, l.name`;
 
 app.get('/api/reports/ledger-accounts', h((req) => {
-  const upto = String(req.query.upto || '9999-12-31');
+  const reqUpto = String(req.query.upto || '9999-12-31');
   const curId = Number(authOf(req).companyId || 0);
   const curCo = curId ? companyRow(curId) : undefined;
   const curLabel = curCo ? companyLabel(curCo) : '';
   const curShort = curCo ? String(curCo.company_code || curCo.name) : '';
   const curCode = curCo ? String(curCo.company_code || '') : '';
 
-  const mapRows = (targetDb: typeof db, company_id: number, company_name: string, company_short: string, company_code: string, is_readonly: boolean) =>
-    (targetDb.prepare(LEDGER_ACCOUNTS_SQL).all(upto, upto, upto) as any[]).map((r) => ({
-      ...r,
-      credit_limit: Number(r.credit_limit || 0),
-      balance: r2(r.opening + r.debit - r.credit),
-      has_due: !!r.has_due,
-      company_id,
-      company_name,
-      company_short,
-      company_code,
-      ledger_code: r.ledger_code ?? '',
-      unique_ledger_code: r.unique_ledger_code ?? '',
-      is_readonly,
-    }));
+  const mapRows = (targetDb: typeof db, company_id: number, company_name: string, company_short: string, company_code: string, is_readonly: boolean) => {
+    const ctx = activeYearContext(targetDb, authOf(req).yearId);
+    const oMap = yearOpeningMap(targetDb, ctx);
+    const effUpto = reqUpto < ctx.fyEnd ? reqUpto : ctx.fyEnd;
+    return (targetDb.prepare(LEDGER_ACCOUNTS_SQL).all(ctx.fyStart, effUpto, ctx.fyStart, effUpto, effUpto) as any[]).map((r) => {
+      const opening = ctx.isEarliest ? num(r.opening) : (oMap.get(Number(r.id))?.signed ?? 0);
+      const debit = num(r.debit);
+      const credit = num(r.credit);
+      const balance = r2(opening + debit - credit);
+      const show_closing = ctx.hasNext || !ctx.hasPrev || Math.abs(debit) > 0.004 || Math.abs(credit) > 0.004;
+      return {
+        ...r,
+        opening,
+        debit,
+        credit,
+        credit_limit: Number(r.credit_limit || 0),
+        balance,
+        show_closing,
+        has_prev_year: ctx.hasPrev,
+        has_next_year: ctx.hasNext,
+        has_due: !!r.has_due,
+        company_id,
+        company_name,
+        company_short,
+        company_code,
+        ledger_code: r.ledger_code ?? '',
+        unique_ledger_code: r.unique_ledger_code ?? '',
+        is_readonly,
+      };
+    });
+  };
 
   const ownRows = mapRows(db, curId, curLabel, curShort, curCode, false);
   const includeShared = req.query.include_shared === '1';
@@ -1855,7 +2058,18 @@ app.get('/api/reports/cross-company-ledger', h((req) => {
   return { matches };
 }));
 
-app.get('/api/reports/trial-balance', h(() => db.prepare(`SELECT * FROM (${LEDGER_BAL}) WHERE ABS(balance) > 0.004 ORDER BY group_name, name`).all()));
+app.get('/api/reports/trial-balance', h((req) => {
+  const ctx = activeYearContext(db, authOf(req).yearId);
+  const oMap = yearOpeningMap(db, ctx);
+  const rows = db.prepare(`SELECT l.*, g.name AS group_name,
+      (CASE WHEN l.opening_type='Dr' THEN l.opening ELSE -l.opening END) AS base_opening,
+      COALESCE((SELECT SUM(debit - credit) FROM ledger_entries e WHERE e.ledger_id=l.id AND e.date>=? AND e.date<=?),0) AS net
+    FROM ledgers l JOIN account_groups g ON g.id=l.group_id ORDER BY g.name, l.name`).all(ctx.fyStart, ctx.fyEnd) as any[];
+  return rows.map((r) => {
+    const op = ctx.isEarliest ? num(r.base_opening) : (oMap.get(Number(r.id))?.signed ?? 0);
+    return { ...r, balance: r2(op + num(r.net)) };
+  }).filter((r) => Math.abs(r.balance) > 0.004);
+}));
 
 app.get('/api/reports/outstanding', h((req) => {
   const group = req.query.kind === 'payable' ? 'Sundry Creditors' : 'Sundry Debtors';

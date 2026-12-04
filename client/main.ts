@@ -38,6 +38,7 @@ const ACTIONS: Record<string, (arg?: string) => unknown> = {
   'voucher.menu': () => voucherMenu(),
   'party.txn': () => R.partyTransactions(),
   'report.ledger': () => R.ledgerStatement(),
+  'books.carryforward': () => import('./carryforward.ts').then((m) => m.carryForwardScreen()),
   'report.cashbank': () => R.cashBankBook(),
   'report.daybook': () => bookScreen('DAY'),
   'report.salebook': () => bookScreen('SALE'),
