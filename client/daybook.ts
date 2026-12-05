@@ -487,6 +487,10 @@ export async function bookScreen(kind: Kind) {
     const el = (e.target as HTMLElement).closest('[data-i]') as HTMLElement | null;
     if (el) { sel = Number(el.dataset.i); draw(); }
   });
+  rowsBox.addEventListener('dblclick', (e) => {
+    const el = (e.target as HTMLElement).closest('[data-i]') as HTMLElement | null;
+    if (el) { sel = Number(el.dataset.i); draw(); if (rows[sel]) open(rows[sel]); }
+  });
   w.onKey = (_e, k) => {
     const page = Math.max(1, Math.floor(rowsBox.clientHeight / 26) - 1);
     const step: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };

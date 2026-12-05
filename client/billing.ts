@@ -38,11 +38,18 @@ export async function billList(type: string) {
   const load = async () => g.setRows(await api(`/bills?type=${type}`), true);
   await load();
   g.focus();
+  const openAlteration = (cur: any) => {
+    const bills = g.view.map((r) => ({ id: r.id, type: r.type }));
+    const at = bills.findIndex((x) => x.id === cur.id);
+    import('./billview.ts').then((m) => m.billAlteration(bills, at >= 0 ? at : 0, () => load()));
+  };
+  g.table.addEventListener('dblclick', () => { if (g.current) openAlteration(g.current); });
   w.onKey = (_e, k) => {
     if (g.nav(k)) return true;
     if (k === 'Alt+X') { exportCsv(); return true; }
     const cur = g.current;
-    if ((k === 'Enter' || k === 'F3') && cur) { saleEntry(cur.type, cur.id); reloadOnClose(load); return true; }
+    if (k === 'Enter' && cur) { openAlteration(cur); return true; }
+    if (k === 'F3' && cur) { saleEntry(cur.type, cur.id); reloadOnClose(load); return true; }
     if (k === 'F2') { saleEntry(types[0]); reloadOnClose(load); return true; }
     if (k === 'F10' && cur) { printBill(cur.id); return true; }
     if (k === 'Delete' && cur) {
