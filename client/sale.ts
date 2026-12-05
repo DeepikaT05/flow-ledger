@@ -950,8 +950,9 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       let tempRound = curTotals.roundOff;
       let autoRound = manualRoundOff == null;
 
+      let cdByAmt = tempCdPct === 0 && tempCdAmt > 0;
       const calcPreviewNet = () => {
-        const effCd = tempCdPct > 0 ? r2(curTotals.taxable * (tempCdPct / 100)) : r2(tempCdAmt);
+        const effCd = (!cdByAmt && tempCdPct > 0) ? r2(curTotals.taxable * (tempCdPct / 100)) : r2(tempCdAmt);
         const sub = r2(curTotals.taxable + curTotals.tax - effCd + tempFreight + tempOther);
         if (autoRound) tempRound = r2(Math.round(sub) - sub);
         const n = r2(sub + tempRound);
@@ -1013,8 +1014,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
 
       const refreshNet = () => {
         const { effCd, n } = calcPreviewNet();
-        if (document.activeElement !== cdAmtInp && tempCdPct > 0) {
-          cdAmtInp.value = f2(effCd);
+        if (document.activeElement !== cdAmtInp) {
+          cdAmtInp.value = effCd ? f2(effCd) : '';
         }
         if (autoRound) {
           rdInp.value = f2(tempRound);
@@ -1023,15 +1024,17 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       };
 
       cdPctInp.addEventListener('input', () => {
+        cdByAmt = false;
         tempCdPct = Math.max(0, Number(cdPctInp.value) || 0);
         tempCdAmt = tempCdPct > 0 ? r2(curTotals.taxable * (tempCdPct / 100)) : 0;
         refreshNet();
       });
 
       cdAmtInp.addEventListener('input', () => {
+        cdByAmt = true;
         tempCdAmt = Math.max(0, Number(cdAmtInp.value) || 0);
-        tempCdPct = curTotals.taxable ? r2((tempCdAmt / curTotals.taxable) * 100) : 0;
-        cdPctInp.value = tempCdPct ? f2(tempCdPct) : '';
+        tempCdPct = 0;
+        cdPctInp.value = '';
         refreshNet();
       });
 
@@ -1057,11 +1060,14 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       });
 
       const applyAndClose = () => {
-        cdPct = tempCdPct;
-        cdAmt = tempCdPct > 0 ? r2(curTotals.taxable * (tempCdPct / 100)) : tempCdAmt;
+        cdPct = cdByAmt ? 0 : tempCdPct;
+        cdAmt = (!cdByAmt && tempCdPct > 0) ? r2(curTotals.taxable * (tempCdPct / 100)) : tempCdAmt;
         freight = tempFreight;
         otherCharges = tempOther;
         manualRoundOff = autoRound ? null : tempRound;
+        if (payments.length === 1) {
+          payments[0].amount = Math.max(0, totals().net);
+        }
         dirty = true;
         renderTotals();
         p.close();
