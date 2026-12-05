@@ -644,9 +644,9 @@ body.boot #bootfoot { display: flex; justify-content: space-between; align-items
 .la-foot-cnt { color: #000; font-weight: bold; }
 .la-rows .n { text-align: right; padding-right: 20px; font-weight: bold; }
 .la-panels { display: grid; grid-template-columns: 1fr 1fr; border-top: 2px solid #333; font-size: 18px; font-weight: bold; min-height: 230px; }
-.la-panels > div { position: relative; padding: 14px 24px 8px; }
+.la-panels > div { position: relative; padding: 8px 24px 8px; }
 .la-panels .cur { border-left: 1px solid #333; display: flex; flex-direction: column; }
-.la-panels .cap { position: absolute; top: -12px; left: 16px; background: #f2f7ee; color: var(--marg-lbl); padding: 0 6px; font-size: 18px; font-weight: bold; }
+.la-panels .cap { position: static; display: inline-block; background: transparent; color: var(--marg-lbl); padding: 0 0 2px; margin-bottom: 4px; border-bottom: 1px solid #cbd5e1; font-size: 16px; font-weight: bold; }
 .la-panels .ad { color: var(--marg-lbl); min-height: 52px; margin-bottom: 8px; font-weight: bold; font-size: 18px; }
 .la-panels .ad div { font-weight: bold; }
 .la-panels .g { display: grid; grid-template-columns: 85px 1fr 85px 1.3fr; color: var(--marg-lbl); line-height: 24px; font-family: "Courier New", monospace; font-size: 17px; font-weight: bold; }
