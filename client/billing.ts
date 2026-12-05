@@ -240,9 +240,44 @@ async function billHtml(id: number) {
               <td class="tot-val">${Number(b.taxable).toFixed(2)}</td>
             </tr>`;
 
+  const plNo = cDet.pl_no || cDet.pesticide_lic_no || '';
+  const slNo = cDet.sl_no || cDet.seed_lic_no || '';
+  const companyAddress2 = (c.address2 || '').toUpperCase();
+  const agroHdr = `
+      <div class="agro-hdr-top">
+        <div class="agro-co">
+          <div class="co-name">${esc(companyName)}</div>
+          ${companyAddress ? `<div class="co-sub">${esc(companyAddress)}</div>` : ''}
+          ${companyAddress2 ? `<div class="co-sub">${esc(companyAddress2)}</div>` : ''}
+          ${companyPhone ? `<div class="co-sub">Phone : ${esc(companyPhone)}</div>` : ''}
+        </div>
+        <div class="agro-pty">
+          <div class="pty-name">${esc(partyName)}</div>
+          <div class="pty-row"><b>State :</b> ${esc(partyState)}</div>
+          <div class="pty-row">Ph.No.: ${esc(partyPhone)}</div>
+          <div class="pty-row">GST : ${esc(partyGstin)}</div>
+        </div>
+      </div>
+      <div class="agro-hdr-bot">
+        <div class="agro-lic">
+          <div>GSTIN : ${esc(companyGstin)}</div>
+          ${plNo ? `<div>PL NO.:-${esc(plNo)}</div>` : ''}
+          ${slNo ? `<div>SL NO.:-${esc(slNo)}</div>` : ''}
+        </div>
+        <div class="agro-title-box">
+          <div class="title">GST INVOICE</div>
+          <div class="mode">${isCredit ? 'CREDIT' : 'CASH'}</div>
+        </div>
+        <div class="agro-inv-meta">
+          <div class="meta-row"><span>Invoice No.</span><span>: &nbsp;${esc(b.no)}</span></div>
+          <div class="meta-row"><span>Date</span><span>: &nbsp;${dmy(b.date)}</span></div>
+        </div>
+      </div>`;
+
   const html = `
-    <div class="inv-page">
+    <div class="inv-page${jewel ? '' : ' agro-inv'}">
       <!-- HEADER -->
+      ${jewel ? `
       <div class="inv-hdr">
         <div class="inv-hdr-left">
           <div class="co-name">${esc(companyName)}</div>
@@ -272,20 +307,20 @@ async function billHtml(id: number) {
             <div class="mr-name">${esc(mrName)} MR</div>
           </div>
         </div>
-      </div>
+      </div>` : agroHdr}
 
       <!-- ITEMS GRID -->
       <div class="inv-grid-wrap">
         <table class="inv-tbl">
           <thead>${jewel ? jwHead : `
             <tr>
-              <th style="width:20px">SN.</th>
-              <th style="width:33%;text-align:left">PRODUCT NAME &amp; PACKING</th>
+              <th style="width:22px">SN.</th>
+              <th style="width:35%;text-align:left">PRODUCT NAME &amp; PACKING</th>
               <th style="width:9%">BATCH</th>
               <th style="width:7%">EXP.</th>
-              <th style="width:8%">HSN.</th>
+              <th style="width:7%">HSN.</th>
               <th style="width:6%">QTY</th>
-              <th style="width:9%;text-align:right">RATE</th>
+              <th style="width:8%;text-align:right">RATE</th>
               <th style="width:5%;text-align:right">DIS</th>
               <th style="width:6%;text-align:right">SGST</th>
               <th style="width:6%;text-align:right">CGST</th>
@@ -299,7 +334,7 @@ async function billHtml(id: number) {
                 <td style="text-align:left;font-weight:bold">${esc(String(l.item_name).toUpperCase())} ${esc((l.pack ?? '').toUpperCase())}</td>
                 <td style="text-align:center">${esc(l.batch ?? '')}</td>
                 <td style="text-align:center">${esc(expShort(l.expiry))}</td>
-                <td style="text-align:center">${esc(l.hsn || '-BLAN')}</td>
+                <td style="text-align:center">${esc(l.hsn || '')}</td>
                 <td style="text-align:center;font-weight:bold">${l.qty}</td>
                 <td style="text-align:right">${Number(l.rate).toFixed(2)}</td>
                 <td style="text-align:right">${Number(l.disc_pct || 0).toFixed(2)}</td>
@@ -307,7 +342,7 @@ async function billHtml(id: number) {
                 <td style="text-align:right">${l.gst_rate ? (l.gst_rate / 2).toFixed(2) : '0.00'}</td>
                 <td style="text-align:right;font-weight:bold">${Number(l.amount).toFixed(2)}</td>
               </tr>`).join('')}
-            ${Array.from({ length: fillerCount }, () => `
+            ${Array.from({ length: Math.max(0, 12 - b.lines.length) }, () => `
               <tr class="blank-row">
                 <td>&nbsp;</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
               </tr>`).join('')}`}
@@ -319,21 +354,6 @@ async function billHtml(id: number) {
             </tr>`}
           </tfoot>
         </table>
-
-        <!-- Healthcare QR Overlay inside blank area if lines <= 3 -->
-        ${b.lines.length <= 3 && !jewel ? `
-        <div class="inv-qr-overlay">
-          <div class="qr-vert"><span>Body Checkup</span> <span>Health Offers</span></div>
-          <div class="qr-card">
-            <div class="qr-lbl-top">Scan &amp; Book</div>
-            ${sampleQrSvg}
-            <div class="qr-lbl-bot">Improve Your Health</div>
-          </div>
-          <div class="qr-desc">
-            <div>One QR Code for All Your Healthcare Needs</div>
-            <div style="font-weight:bold;margin-top:2px">Scan with your Mobile</div>
-          </div>
-        </div>` : ''}
       </div>
 
       <!-- MID SECTION: GST BREAKDOWN & RIGHT TOTALS -->
@@ -391,12 +411,13 @@ async function billHtml(id: number) {
       <!-- WORDS ROW -->
       <div class="inv-words">Rs. ${inWords(b.net)}</div>
 
-      <!-- BOTTOM 4-BOX SECTION -->
+      <!-- BOTTOM SECTION -->
+      ${jewel ? `
       <div class="inv-btm">
         <div class="b-box box1">
           <div class="tc-title"><u>Terms &amp; Conditions</u></div>
           <div>Goods once sold will not be taken back or exchanged.</div>
-          ${jewel ? '<div>Weights in grams. Stone / diamond weight is deducted from gross weight.</div>' : ''}
+          <div>Weights in grams. Stone / diamond weight is deducted from gross weight.</div>
           <div>Bills not paid due date will attract 24% interest.</div>
         </div>
         <div class="b-box box2">
@@ -411,9 +432,21 @@ async function billHtml(id: number) {
           <div class="auth-co">For ${esc(companyName)}</div>
           <div class="auth-lbl">Authorised Signatory</div>
         </div>
-      </div>
-    </div>
-    ${jewel ? '' : `<div class="inv-footer-note">Get well soon. Scan the Healthcare QR Code for complete health services, insurance, and government benefits.</div>`}`;
+      </div>` : `
+      <div class="inv-btm agro-btm">
+        <div class="b-box agro-tc">
+          <div class="tc-title"><u>Terms &amp; Conditions</u></div>
+          <div>Goods once sold will not be taken back or exchanged.</div>
+          <div>Bills not paid due date will attract 24% interest.</div>
+        </div>
+        <div class="b-box agro-rec">
+          <div class="rec-title">Reciver</div>
+        </div>
+        <div class="b-box agro-auth">
+          <div class="auth-co">For ${esc(companyName)}</div>
+        </div>
+      </div>`}
+    </div>`;
 
   return { b, html };
 }

@@ -264,7 +264,7 @@ function downloadCsv(name: string, rows: Row[]) {
 export async function bookScreen(kind: Kind) {
   const title = kind === 'DAY' ? 'DAY BOOK' : 'SALE BOOK';
   const t = today();
-  const per = await periodBox(title, t, t, kind === 'DAY');
+  const per = await periodBox(title, t, t, true);
   if (!per) return;
   let { from, to } = per;
   const ledger = per.ledger;
