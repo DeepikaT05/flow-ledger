@@ -21,7 +21,8 @@ const daysSince = (d: string) => Math.max(0, Math.round((Date.parse(new Date().t
 /** [label, hot letter index, action]. The underlined letters are the hotkeys, as in MARG. */
 const BUTTONS: [string, number, string][] = [
   ['Next', 0, 'next'], ['Modify', 0, 'modify'], ['Print', 0, 'print'], ['Delete', 0, 'delete'],
-  ['View', 0, 'view'], ['Detail', 2, 'detail'], ['Exit', 1, 'exit'], ['Previous', 1, 'previous'],
+  ['Cancel', 0, 'cancel'], ['View', 0, 'view'], ['Amend', 0, 'amend'], ['Detail', 2, 'detail'],
+  ['Email', 0, 'email'], ['Exit', 1, 'exit'], ['Previous', 1, 'previous'], ['Courier', 2, 'courier'],
 ];
 
 /**
@@ -166,8 +167,11 @@ export async function billAlteration(list: BillRef[], index: number, onChange?: 
     switch (act) {
       case 'next': if (i < list.length - 1) { i++; await load(); } else toast('This is the last bill'); return;
       case 'previous': if (i > 0) { i--; await load(); } else toast('This is the first bill'); return;
-      case 'exit': w.close(); return;
+      case 'exit':
+      case 'cancel':
+        w.close(); return;
       case 'modify':
+      case 'amend':
         if (!canAction(`bill.list:${b.type}`)) { denied('modify bills'); return; }
         w.close();
         (await import('./sale.ts')).saleEntry(b.type, b.id);
@@ -178,6 +182,22 @@ export async function billAlteration(list: BillRef[], index: number, onChange?: 
         return;
       }
       case 'view': (await import('./billing.ts')).printBill(b.id); return;
+      case 'email': {
+        const pEmail = (() => { try { return JSON.parse(String(party?.details || '{}')).email || ''; } catch { return ''; } })();
+        if (pEmail) toast(`Party email: ${pEmail} — opening invoice preview to export/share`);
+        else toast('Opening invoice preview (use Print / Save as PDF to email)');
+        (await import('./billing.ts')).printBill(b.id);
+        return;
+      }
+      case 'courier': {
+        const cp = margPop(`COURIER / DISPATCH : ${b.no}`, '<span><b>Esc</b>-Close</span>', '460px');
+        cp.body.append(h('div', { class: 'bv-detail' }, `
+          <div class="kv"><span>Bill No.</span><b>${esc(b.no)}</b></div>
+          <div class="kv"><span>Date</span><b>${dmy(b.date)}</b></div>
+          <div class="kv"><span>Party</span><b>${esc((b.walkin_name || b.party).toUpperCase())}</b></div>
+          <div class="kv"><span>Narration / LR</span><b>${esc(b.narration || '—')}</b></div>`));
+        return;
+      }
       case 'delete': {
         if (!canAction(`bill.list:${b.type}`) || !can('feature.delete')) { denied('delete bills'); return; }
         if (!(await margConfirm(`Delete Bill ${b.no} ?`, false))) return;

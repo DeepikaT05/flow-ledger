@@ -260,19 +260,77 @@ function downloadCsv(name: string, rows: Row[]) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+interface SaleModifyFilter {
+  billNo: string; modeFor: 'Edit' | 'View' | 'Delete'; from: string; to: string; ledger: Ledger | null;
+}
+
+/** SALE BOOK → MODIFY dialog (Screenshot 2): No. ?, For, Period, From..To, Filter. */
+function saleModifyBox(from: string, to: string): Promise<SaleModifyFilter | null> {
+  return new Promise((resolve) => {
+    const p = margPop('MODIFY', '<span><b>Enter</b>-Next</span><span><b>Esc</b>-Exit</span>', '460px');
+    const box = h('div', { style: 'padding:14px 18px;background:#b8c9d9;font-family:"Courier New",monospace;font-size:15px;font-weight:bold;' });
+    box.innerHTML = `
+      <div style="display:grid;grid-template-columns:110px 18px 1fr;gap:6px 4px;align-items:center;">
+        <span>No. ?</span><span>:</span><input data-f="no" placeholder="All Bills" style="background:#1e4a2c;color:#fff;border:1px solid #333;padding:2px 6px;font-family:inherit;font-size:15px;font-weight:bold;text-transform:uppercase;">
+        <span>For</span><span>:</span><select data-f="for" style="font-family:inherit;font-size:14px;font-weight:bold;padding:2px;"><option>Edit</option><option>View</option><option>Delete</option></select>
+        <select data-f="preset" style="font-family:inherit;font-size:13px;font-weight:bold;padding:2px;"><option value="custom">Custom</option><option value="today">Today</option><option value="month">This Month</option></select><span>:</span><input data-f="from" value="${dmy(from)}" style="font-family:inherit;font-size:15px;font-weight:bold;padding:2px 6px;width:130px;color:#0b2576;">
+        <span style="text-align:right;padding-right:6px;">To</span><span>:</span><input data-f="to" value="${dmy(to)}" style="font-family:inherit;font-size:15px;font-weight:bold;padding:2px 6px;width:130px;color:#0b2576;">
+        <span>Filter</span><span>:</span><select data-f="filter" style="font-family:inherit;font-size:14px;font-weight:bold;padding:2px;"><option value="ALL">All Ledger</option><option value="ONE">Selected Ledger</option></select>
+      </div>`;
+    p.body.append(box);
+    const noI = box.querySelector('[data-f=no]') as HTMLInputElement;
+    const forS = box.querySelector('[data-f=for]') as HTMLSelectElement;
+    const preS = box.querySelector('[data-f=preset]') as HTMLSelectElement;
+    const fromI = box.querySelector('[data-f=from]') as HTMLInputElement;
+    const toI = box.querySelector('[data-f=to]') as HTMLInputElement;
+    const filtS = box.querySelector('[data-f=filter]') as HTMLSelectElement;
+    const fields = [noI, forS, preS, fromI, toI, filtS] as HTMLElement[];
+    preS.addEventListener('change', () => {
+      const t = today();
+      if (preS.value === 'today') { fromI.value = dmy(t); toI.value = dmy(t); }
+      else if (preS.value === 'month') { fromI.value = dmy(`${t.slice(0, 7)}-01`); toI.value = dmy(t); }
+    });
+    let done = false;
+    const finish = (v: SaleModifyFilter | null) => { if (done) return; done = true; p.close(); resolve(v); };
+    const go = async () => {
+      const f = isoOf(fromI.value), t = isoOf(toI.value);
+      if (!f || !t) { toast('Enter dates as DD-MM-YYYY', true); fromI.focus(); return; }
+      if (f > t) { toast('FROM date is after TO date', true); fromI.focus(); return; }
+      let ledger: Ledger | null = null;
+      if (filtS.value === 'ONE') { ledger = await pickParty(); if (!ledger) { filtS.focus(); return; } }
+      finish({ billNo: noI.value.trim().toUpperCase(), modeFor: forS.value as 'Edit' | 'View' | 'Delete', from: f, to: t, ledger });
+    };
+    noI.focus();
+    p.onKey = (_e, k) => {
+      const el = document.activeElement as HTMLElement;
+      const i = fields.indexOf(el);
+      if (k === 'Enter') { if (i < fields.length - 1) { fields[i + 1].focus(); (fields[i + 1] as HTMLInputElement).select?.(); } else go(); return true; }
+      if (k === 'ArrowUp' && el.tagName !== 'SELECT' && i > 0) { fields[i - 1].focus(); return true; }
+      if (k === 'Escape') { finish(null); return true; }
+      return false;
+    };
+  });
+}
+
 // ------------------------------------------------------------------ the screen
 export async function bookScreen(kind: Kind) {
   const title = kind === 'DAY' ? 'DAY BOOK' : 'SALE BOOK';
   const t = today();
-  const per = await periodBox(title, t, t, true);
-  if (!per) return;
-  let { from, to } = per;
-  const ledger = per.ledger;
+  const saleFilter = kind === 'SALE' ? await saleModifyBox(t, t) : null;
+  const per = kind === 'DAY' ? await periodBox(title, t, t, true) : null;
+  if (kind === 'SALE' && !saleFilter) return;
+  if (kind === 'DAY' && !per) return;
+  let from = kind === 'SALE' ? saleFilter!.from : per!.from;
+  let to = kind === 'SALE' ? saleFilter!.to : per!.to;
+  const ledger = kind === 'SALE' ? saleFilter!.ledger : per!.ledger;
+  const billNoFilter = kind === 'SALE' ? saleFilter!.billNo : '';
   const company = await api<any>('/company');
 
-  const w = openWin(title, 'full', '');
+  const w = openWin(kind === 'SALE' ? `SALE AS ON ${dmy(to)}` : title, 'full', '');
   w.el.classList.add('marg');
-  w.setFoot('<span><b>F2</b>-Dt</span><span><b>F4</b>-Nar</span><span><b>F7</b>-T-Format</span><span><b>Enter</b>-Bill / Voucher</span><span><b>Del</b>-Delete</span><span><b>Alt+X</b>-Export CSV</span><span><b>F10/Ctrl+P</b>-Print</span><span><b>Esc</b>-Exit</span>');
+  w.setFoot(kind === 'SALE'
+    ? '<span><b>Enter</b>-Open Bill</span><span><b>F2</b>-Dt</span><span><b>Tab</b>-Find</span><span><b>Del</b>-Delete</span><span><b>Alt+X</b>-Export CSV</span><span><b>F10/Ctrl+P</b>-Print</span><span><b>Esc</b>-Exit</span>'
+    : '<span><b>F2</b>-Dt</span><span><b>F4</b>-Nar</span><span><b>F7</b>-T-Format</span><span><b>Enter</b>-Bill / Voucher</span><span><b>Del</b>-Delete</span><span><b>Alt+X</b>-Export CSV</span><span><b>F10/Ctrl+P</b>-Print</span><span><b>Esc</b>-Exit</span>');
   const screen = h('div', { class: 'db-screen' });
   screen.innerHTML = `
     <div class="db-main">
@@ -353,9 +411,14 @@ export async function bookScreen(kind: Kind) {
   }
 
   async function load() {
-    rows = kind === 'DAY'
+    let raw = kind === 'DAY'
       ? await api<Row[]>(`/reports/day-book?from=${from}&to=${to}${ledger ? `&ledger=${ledger.id}` : ''}`)
       : await api<Row[]>(`/reports/sale-book?from=${from}&to=${to}`);
+    if (kind === 'SALE') {
+      if (ledger) raw = raw.filter((r) => r.party.trim().toUpperCase() === ledger.name.trim().toUpperCase());
+      if (billNoFilter) raw = raw.filter((r) => r.no.toUpperCase().includes(billNoFilter));
+    }
+    rows = raw;
     sel = Math.min(sel, Math.max(0, rows.length - 1));
     draw();
   }
