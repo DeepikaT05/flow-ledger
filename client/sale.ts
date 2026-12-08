@@ -15,7 +15,7 @@ function allowed(action: string, what: string): boolean {
   toast(`Access denied — role ${session()?.role ?? ''} cannot use ${what}. Ask SuperAdmin.`, true);
   return false;
 }
-
+ 
 export const ENTRY_TITLE: Record<string, string> = {
   SALE: 'SALE ENTRY', PURCHASE: 'PURCHASE ENTRY', SALE_CHALLAN: 'SALE CHALLAN ENTRY',
   PURCHASE_CHALLAN: 'PURCHASE CHALLAN ENTRY', SALE_RETURN: 'SALE RETURN ENTRY',
@@ -870,7 +870,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   function collect() {
     const t = totals();
     return {
-      type, no: noI.value, date: iso(dateI.value), party_id: party?.id, mode: payments.length ? 'CASH' : 'CREDIT',
+      // CASH only when the whole bill was received; any pending part makes it a credit bill.
+      type, no: noI.value, date: iso(dateI.value), party_id: party?.id, mode: pendingAmt() > 0.005 ? 'CREDIT' : 'CASH',
       mr_id: mr?.id, sale_type: saleType, walkin_name: walkin.name, walkin_gstin: walkin.gstin,
       walkin_mobile: walkin.mobile, walkin_address: walkin.address,
       ref_no: pnoI?.value.trim() ?? '', ref_date: pdtI?.value ? iso(pdtI.value) : '', reason: retInfo?.reason ?? '',
@@ -888,16 +889,20 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       })),
     };
   }
+  function pendingAmt() {
+    return r2(totals().net - payments.reduce((s, x) => s + x.amount, 0));
+  }
   async function save() {
     if (!party) { toast('Select party first', true); partyStep(); return; }
     if (!totals().live.length) { toast('Enter at least one product', true); focusCell(0, 'name'); return; }
-    if ((type === 'SALE' || type === 'SALE_CHALLAN') && !payments.length && party.approval_status && party.approval_status !== 'Active') {
+    const onCredit = pendingAmt() > 0.005;
+    if ((type === 'SALE' || type === 'SALE_CHALLAN') && onCredit && party.approval_status && party.approval_status !== 'Active') {
       const reason = party.approval_remarks ? ` (${party.approval_remarks})` : '';
       toast(`Credit sale blocked: "${party.name}" is ${party.approval_status}${reason}. Only Active ledgers can take credit.`, true);
       return;
     }
-    if ((type === 'SALE' || type === 'SALE_CHALLAN') && !payments.length) {
-      const cl = creditStatus(party, editing ? 0 : totals().net);
+    if ((type === 'SALE' || type === 'SALE_CHALLAN') && onCredit) {
+      const cl = creditStatus(party, editing ? 0 : pendingAmt());
       if (cl.level === 'red') {
         toast(cl.stop ? `Credit billing stopped for "${party.name}" (Stop Billing = Yes).`
           : `Credit Limit exceeded for "${party.name}": ${cl.pct.toFixed(0)}% of limit ${money(cl.limit)} — no more credit allowed.`, true);
@@ -1065,7 +1070,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         freight = tempFreight;
         otherCharges = tempOther;
         manualRoundOff = autoRound ? null : tempRound;
-        if (payments.length === 1) {
+        // Keep what the user entered as received; only cap it if the bill got smaller.
+        if (payments.length === 1 && payments[0].amount > totals().net) {
           payments[0].amount = Math.max(0, totals().net);
         }
         dirty = true;
@@ -1123,9 +1129,9 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       const box = h('div', { class: 'marg-pay', style: 'flex:1; height:100%; min-height:0;' });
       p.body.append(box);
       let sel = 0;
-      if (!payments.length && net > 0 && modes.length > 0) {
-        payments = [{ ledger_id: modes[0].id, ledger: modes[0].name, amount: net, remark: '', detail: '' }];
-      }
+      // As in MARG: nothing is pre-filled. Whatever is not received here stays
+      // pending on the party's account (credit sale).
+      if (!modes.length) { resolve('saved'); return; }
       const amountOf = (id: number) => payments.find((x) => x.ledger_id === id)?.amount ?? 0;
 
       let done = false;
@@ -1145,13 +1151,14 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         const received = r2(payments.reduce((s, x) => s + x.amount, 0));
         const pending = r2(net - received);
         const curAmt = amountOf(cur.id);
-        const displayAmt = curAmt ? curAmt : (sel === 0 && !received ? net : (pending > 0 ? pending : 0));
+        const displayAmt = curAmt;
+        const hint = Math.max(0, r2(net - (received - curAmt)));
         box.innerHTML = `
           <div class="modes">${modes.map((m, i) => `<div class="${i === sel ? 'sel' : ''}" data-i="${i}">${esc(m.name.toUpperCase())}
             <span style="float:right">${amountOf(m.id) ? f2(amountOf(m.id)) : ''}</span></div>`).join('')}</div>
           <div class="right"><div class="entry">
             <div style="color:var(--marg-lbl);font-weight:bold">${esc(cur.name.toUpperCase())}</div>
-            <div style="margin-top:8px">Amount &nbsp;: <input class="amt-in marg-amt" value="${f2(displayAmt)}" style="width:160px;text-align:right"> [${f2(net)}]</div>
+            <div style="margin-top:8px">Amount &nbsp;: <input class="amt-in marg-amt" value="${f2(displayAmt)}" style="width:160px;text-align:right" inputmode="decimal" autocomplete="off"> [${f2(hint)}]</div>
             <div style="margin-top:8px">Remark &nbsp;:</div><div style="margin-top:4px">Detail &nbsp;&nbsp;:</div>
           </div>
           <div class="totals">
@@ -1188,12 +1195,11 @@ export async function saleEntry(type = 'SALE', billId?: number) {
               e.stopPropagation();
               commit();
               const rec = r2(payments.reduce((s, x) => s + x.amount, 0));
-              if (rec >= net || r2(net - rec) <= 0.001) {
+              if (rec >= net || r2(net - rec) <= 0.001 || sel >= modes.length - 1) {
+                // Fully received, or last mode reached → save; any balance stays as credit.
                 finish('saved');
-              } else if (sel < modes.length - 1) {
-                sel++;
-                draw();
               } else {
+                sel++;
                 draw();
               }
             } else if (e.key === 'ArrowDown') {
@@ -1247,23 +1253,22 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         if (k === 'Enter') {
           commit();
           const rec = r2(payments.reduce((s, x) => s + x.amount, 0));
-          if (rec >= net || r2(net - rec) <= 0.001) {
+          if (rec >= net || r2(net - rec) <= 0.001 || sel >= modes.length - 1) {
             finish('saved');
-          } else if (sel < modes.length - 1) {
-            sel++;
-            draw();
           } else {
+            sel++;
             draw();
           }
           return true;
         }
         if (k === 'Delete') { payments = payments.filter((x) => x.ledger_id !== modes[sel].id); draw(); return true; }
-        // Ensure amt-in has focus so any typed digits go directly into amount!
+        // Ensure amt-in has focus so typed digits go into the amount. Return false so
+        // the browser is NOT told to preventDefault — otherwise typing is blocked.
         const el = box.querySelector('.amt-in') as HTMLInputElement | null;
         if (el && document.activeElement !== el) {
           el.focus();
         }
-        return true;
+        return false;
       };
     });
   }

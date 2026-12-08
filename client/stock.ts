@@ -106,7 +106,7 @@ export function filteredStockDialog(): Promise<{
       if (Array.isArray(coList)) {
         companies = coList.map((c) => (typeof c === 'string' ? c : c.name || '')).filter(Boolean);
       }
-    } catch {}
+    } catch { }
 
     const p = margPop('FILTERED STOCK', '<span><b>Enter</b> View Stock</span><span><b>Space/↑↓</b> Change</span><span><b>Esc</b> Cancel</span>', '520px');
     const box = h('div', { class: 'lf-box' });
@@ -264,11 +264,7 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     try {
       const co = await api<any>('/company');
       isJewel = isJewellery(co.business_type);
-      if (isJewel) {
-        w.setFoot('<span><b>Tab/F5</b>-Search</span><span><b>F2</b>-New</span><span><b>F3</b>-Edit</span><span><b>Alt+P</b>-Print Tag</span><span><b>F4</b>-Options</span><span><b>Enter</b>-Register</span><span><b>F6</b>-Total</span>' +
-          '<span><b>F9</b>-Store</span><span><b>F10</b>-Filter</span><span><b>*</b>-Shortage</span><span><b>Alt+X</b>-Excel</span>');
-      }
-    } catch {}
+    } catch { }
     all = await api<Item[]>('/items');
     applyFilter();
   }
@@ -309,22 +305,10 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     rowsBox.innerHTML = view.map((it, i) => `<div class="r${i === sel ? ' sel' : ''}" data-i="${i}">
       <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;">
         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(it.name.toUpperCase())}</span>
-        ${isJewel ? `<button type="button" class="btn-item-qr" data-i="${i}" title="Print QR Tag (Alt+P)" style="margin-left:auto;padding:1px 6px;font-size:10px;font-weight:800;background:#0284c7;color:#fff;border:none;border-radius:3px;cursor:pointer;flex-shrink:0;">🖨️ QR</button>` : ''}
       </span>
       <span>${esc((it.pack ?? '').toUpperCase())}</span><span class="n">${f2(it.mrp)}</span><span class="n">${qty(stockOf(it))}</span><span>${esc(it.unit ?? '')}</span></div>`).join('')
       || '<div class="empty">No items</div>';
     rowsBox.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
-
-    rowsBox.querySelectorAll('.btn-item-qr').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const idx = Number((btn as HTMLElement).dataset.i);
-        if (view[idx]) {
-          import('./jeweltag.ts').then((m) => m.printItemTag(view[idx]));
-        }
-      });
-    });
 
     const it = view[sel];
     let filterStatusBadge = '';
@@ -352,7 +336,7 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
         const filteredBs = (inStock || stockStatus === 'available') ? bs.filter((b) => (b.stock ?? 0) > 0) : bs;
         side.innerHTML = filteredBs.length ? `<div class="g h"><span>BATCH</span><span>STOCK</span><span>MRP</span><span>EXP.</span></div>
           ${filteredBs.map((b) => `<div class="g"><span>${esc(b.batch || '-')}</span><span>${qty(b.stock)}</span><span>${f2(b.mrp)}</span><span>${b.expiry ? `${b.expiry.slice(5, 7)}/${b.expiry.slice(2, 4)}` : ''}</span></div>`).join('')}` : '<div style="padding:10px;color:var(--marg-dim,#888);font-size:12px;">No active batches</div>';
-      }).catch(() => {});
+      }).catch(() => { });
     }, 150);
   }
 
@@ -410,7 +394,7 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
 
   async function printList() {
     let coName = '';
-    try { const co = await api<any>('/company'); coName = co.name; } catch {}
+    try { const co = await api<any>('/company'); coName = co.name; } catch { }
     const statusTag = inStock || stockStatus === 'available' ? ' [Available Stock Only]' : '';
     const html = `<h2>${esc(coName)}</h2><h3 style="text-align:center">${esc(stores.join(', '))} : ${esc(winTitle)} : ${dmy(today())}${statusTag}</h3>
       <table class="grid"><tr><th>Description</th><th>Packing</th><th class="n">M.R.P.</th><th class="n">Stock</th><th>Unit</th></tr>
@@ -518,10 +502,6 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     }
     if (k === '*') { shortage = !shortage; applyFilter(); return true; }
     if (k === 'Alt+X') { exportExcel(); return true; }
-    if ((k === 'Alt+P' || k === 'Alt+p') && view[sel] && isJewel) {
-      import('./jeweltag.ts').then((m) => m.printItemTag(view[sel]));
-      return true;
-    }
     if (k === 'Ctrl+P') { printList(); return true; }
     if (k === 'Escape' && findInput.value) {
       findInput.value = '';
@@ -737,7 +717,8 @@ async function openBatchDetail(it: Item, stores: string[]) {
       { title: 'M.R.P.', get: (r) => f2(r.mrp), num: true, width: '11%' },
       { title: 'EXP.', get: (r) => expShort(r.expiry), width: '8%' },
     ],
-    detail: (r) => { curBatch = r; return !r ? '' : `
+    detail: (r) => {
+      curBatch = r; return !r ? '' : `
       <div>PurRate: <b>${c2(r.purchase_rate)}</b></div><div>M.R.P. &nbsp;: <b>${f2(r.mrp)}</b></div><div>Supp. &nbsp;: <b>${esc(r.supplier ?? '')}</b></div>
       <div>Cost &nbsp;&nbsp;: <b>${c2(r.purchase_rate)}</b></div><div>Rate &nbsp;&nbsp;: <b>${f2(r.rate)}</b></div>
       <div>Invoice: <b>${esc(r.invoice_no ?? '')}</b> &nbsp; Hold: 0</div>
@@ -746,7 +727,8 @@ async function openBatchDetail(it: Item, stores: string[]) {
       <div>Date &nbsp;&nbsp;: <b>${dmy(r.invoice_date ?? '')}</b></div>
       <div>W/oDeal: <b>${c2(r.purchase_rate)}</b></div><div>F.Rate&nbsp;: <b>${f2(r.f_rate || r.rate)}</b></div><div>Packin&nbsp;: <b>${esc(r.pack ?? it.pack ?? '')}</b></div>
       <div>Item &nbsp;&nbsp;: <b>${esc(it.name.toUpperCase())}</b></div><div>Code &nbsp;&nbsp;: <b>${esc(itemCodeOf(it))}</b></div><div>U.B.No.: <b>${esc(batchUniqueCode(r, it))}</b></div>
-      <div>Barcode: <b>${esc(batchUniqueCode(r, it))}</b></div><div>Mfg.Dt : <b>${esc(r.mfg ?? '-')}</b></div><div>Expiry : <b>${esc(expShort(r.expiry) || '-')}</b></div>`; },
+      <div>Barcode: <b>${esc(batchUniqueCode(r, it))}</b></div><div>Mfg.Dt : <b>${esc(r.mfg ?? '-')}</b></div><div>Expiry : <b>${esc(expShort(r.expiry) || '-')}</b></div>`;
+    },
     foot: '<span><b>Enter</b>-Batch Register / Print</span><span><b>Alt+P/F7</b>-Print Sticker</span><span><b>F2/Ins</b>-New Batch</span><span><b>F3</b>-Edit Batch</span><span><b>F5</b>-Register</span><span><b>Esc</b>-Back</span>',
     onKey: (k, cur, popApi) => {
       if (k === 'Enter' && cur) {
@@ -1530,7 +1512,7 @@ export async function batchStock(initialStores: string[] = ['MAIN STORE']) {
     try {
       const co = await api<any>('/company');
       isJewel = isJewellery(co.business_type);
-    } catch {}
+    } catch { }
     allBatches = await api<BatchStockRow[]>('/reports/batch-stock');
     applyFilter();
   }
@@ -1793,7 +1775,7 @@ export async function batchStock(initialStores: string[] = ['MAIN STORE']) {
     try {
       const co = await api<any>('/company');
       coName = co.name;
-    } catch {}
+    } catch { }
     const batches = displayRows.filter((r): r is { type: 'batch'; product: ProductBatchGroup; batch: BatchStockRow; batchIndex: number } => r.type === 'batch');
     const totQty = batches.reduce((s, r) => s + (r.batch.stock ?? 0), 0);
 
@@ -1937,7 +1919,7 @@ export async function batchStock(initialStores: string[] = ['MAIN STORE']) {
     if (k === 'Alt+P' || k === 'Alt+p') {
       const curRow = displayRows[sel];
       if (curRow && curRow.type === 'batch') {
-        import('./jeweltag.ts').then((m) => m.printItemTag({ id: curRow.product.item_id, name: curRow.product.name, pack: curRow.product.pack, unit: curRow.product.unit, sale_rate: curRow.product.sale_rate, purchase_rate: curRow.product.purchase_rate, mrp: curRow.product.mrp, gst_rate: curRow.product.gst_rate, hsn: curRow.product.hsn, barcode: curRow.batch.batch }));
+        import('./batchsticker.ts').then((m) => m.openBatchStickerPrinting({ ...curRow.product, id: curRow.product.item_id } as any, [curRow.batch], [curRow.batch.id]));
         return true;
       }
     }

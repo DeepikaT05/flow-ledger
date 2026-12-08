@@ -1059,7 +1059,11 @@ function postBill(id: number) {
   };
   db.prepare("DELETE FROM ledger_entries WHERE source='BILL' AND source_id=?").run(id);
   if (b.type.includes('CHALLAN')) return; // challans move stock only
-  const party = b.mode === 'CASH' || b.type === 'COUNTER_SALE' ? sysLedger(SYS.CASH) : b.party_id;
+  // Payments collected on the bill (cash / UPI / bank) are posted below; the rest
+  // belongs on the party's account. Only a counter sale (or an old CASH bill saved
+  // without payment rows) goes to the Cash ledger.
+  const pays = db.prepare('SELECT ledger_id, amount FROM bill_payments WHERE bill_id=?').all(id) as { ledger_id: number; amount: number }[];
+  const party = b.type === 'COUNTER_SALE' || !b.party_id || (b.mode === 'CASH' && !pays.length) ? sysLedger(SYS.CASH) : b.party_id;
   const halfA = r2(b.tax / 2), halfB = r2(b.tax - halfA);
   const isSale = b.type === 'SALE' || b.type === 'COUNTER_SALE' || b.type === 'SALE_RETURN';
   const isReturn = b.type.endsWith('RETURN');
@@ -1077,7 +1081,6 @@ function postBill(id: number) {
     ins.run(id, b.date, ledger, dr ? amt : 0, dr ? 0 : amt, b.type, b.no, b.narration ?? '');
   };
   // Cash / UPI / bank collected on the bill hits those ledgers; only the rest sits on the party.
-  const pays = db.prepare('SELECT ledger_id, amount FROM bill_payments WHERE bill_id=?').all(id) as { ledger_id: number; amount: number }[];
   const paid = r2(pays.reduce((s, p) => s + p.amount, 0));
   for (const p of pays) put(p.ledger_id, p.amount, partyDr);
   put(party, r2(b.net - paid), partyDr);
@@ -1132,6 +1135,11 @@ function saveBill(body: BillIn, id?: number) {
   if (!body.party_id) throw new Error('Select party');
   if (body.type === 'SALE_RETURN' && !String(body.reason ?? '').trim()) throw new Error('Reason for the sale return is required');
   const c = computeBill(body);
+  // A bill is CASH only when the payments cover it fully; any pending amount is credit.
+  if (body.payments && body.type !== 'COUNTER_SALE') {
+    const paidIn = r2(body.payments.reduce((s, p) => s + num(p.amount), 0));
+    body.mode = paidIn >= c.net - 0.005 && paidIn > 0 ? 'CASH' : 'CREDIT';
+  }
   // Credit Control & Approval Status enforcement on credit sales
   const isCreditSale = (body.type === 'SALE' || body.type === 'SALE_CHALLAN') && (body.mode ?? 'CREDIT') !== 'CASH';
   if (isCreditSale) {
