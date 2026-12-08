@@ -411,6 +411,7 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
   findInput.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'PageDown' || e.key === 'PageUp') {
       e.preventDefault();
+      e.stopPropagation(); // handled here — don't let the window's onKey move the row again
       const page = Math.max(1, Math.floor(rowsBox.clientHeight / 24) - 1);
       const step: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };
       if (e.key in step && view.length) {
@@ -421,6 +422,7 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     }
     if (e.key === 'Enter') {
       e.preventDefault();
+      e.stopPropagation();
       if (view[sel]) itemDisplay(view[sel], stores);
       return;
     }
@@ -1852,6 +1854,7 @@ export async function batchStock(initialStores: string[] = ['MAIN STORE']) {
   findInput.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'PageDown' || e.key === 'PageUp') {
       e.preventDefault();
+      e.stopPropagation(); // handled here — don't let the window's onKey move the row again
       const page = Math.max(1, Math.floor(rowsBox.clientHeight / 24) - 1);
       const step: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };
       if (e.key in step && displayRows.length) {
@@ -1862,6 +1865,7 @@ export async function batchStock(initialStores: string[] = ['MAIN STORE']) {
     }
     if (e.key === 'Enter') {
       e.preventDefault();
+      e.stopPropagation();
       openCurrentRegister();
       return;
     }
