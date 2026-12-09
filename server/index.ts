@@ -17,6 +17,21 @@ registerTagPrint(app);             // jewellery tags straight to the label print
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const num = (v: unknown) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+/** Entry date → YYYY-MM-DD. Accepts DD-MM-YY(YY) with - / . too; throws on anything that is not a real date
+ *  (a date like '7-12-26' saved as-is never matches the year's date range, so it vanishes from ledgers). */
+function isoDate(v: unknown): string {
+  const s = String(v ?? '').trim();
+  let y: number, mo: number, d: number;
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) { y = +m[1]; mo = +m[2]; d = +m[3]; } else {
+    m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+    if (!m) throw new Error(`Invalid date "${s}" — enter it as DD-MM-YYYY`);
+    d = +m[1]; mo = +m[2]; y = m[3].length === 2 ? 2000 + +m[3] : +m[3];
+  }
+  const t = new Date(Date.UTC(y, mo - 1, d));
+  if (t.getUTCFullYear() !== y || t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== d) throw new Error(`Invalid date "${s}" — enter it as DD-MM-YYYY`);
+  return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
 
 type Handler = (req: Request, res: Response) => unknown;
 const h = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => {
@@ -1132,6 +1147,7 @@ function postBill(id: number) {
 
 function saveBill(body: BillIn, id?: number) {
   if (!BILL_PREFIX[body.type]) throw new Error('Invalid bill type');
+  body.date = isoDate(body.date);
   if (!body.party_id) throw new Error('Select party');
   if (body.type === 'SALE_RETURN' && !String(body.reason ?? '').trim()) throw new Error('Reason for the sale return is required');
   const c = computeBill(body);
@@ -1519,6 +1535,7 @@ interface AdjIn { bill_id?: number | null; amount: number; remark?: string }
 interface VoucherIn { type: string; no?: string; date: string; narration?: string; lines: { ledger_id: number; debit?: number; credit?: number }[]; adjustments?: AdjIn[] }
 function saveVoucher(body: VoucherIn, id?: number) {
   if (!V_PREFIX[body.type]) throw new Error('Invalid voucher type');
+  body.date = isoDate(body.date);
   const lines = body.lines.filter((l) => l.ledger_id && (num(l.debit) || num(l.credit)))
     .map((l) => ({ ledger_id: l.ledger_id, debit: r2(num(l.debit)), credit: r2(num(l.credit)) }));
   const dr = r2(lines.reduce((s, l) => s + l.debit, 0));

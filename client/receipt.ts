@@ -30,7 +30,20 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 const f2 = (n: unknown) => Number(n ?? 0).toFixed(2);
 const dmy = (iso: string) => (iso ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}` : '');
 const dmy2 = (iso: string) => (iso ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(2, 4)}` : '');
-const isoOf = (d: string) => { const m = d.match(/^(\d{2})-(\d{2})-(\d{4})$/); return m ? `${m[3]}-${m[2]}-${m[1]}` : d; };
+/** Typed date → YYYY-MM-DD. Accepts 7-12-26, 07/12/2026, 7.12.2026 or 2026-12-07; '' when not a real date. */
+const isoOf = (d: string) => {
+  const s = d.trim();
+  let y: number, mo: number, dd: number;
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) { y = +m[1]; mo = +m[2]; dd = +m[3]; } else {
+    m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+    if (!m) return '';
+    dd = +m[1]; mo = +m[2]; y = m[3].length === 2 ? 2000 + +m[3] : +m[3];
+  }
+  const t = new Date(Date.UTC(y, mo - 1, dd));
+  if (t.getUTCFullYear() !== y || t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== dd) return '';
+  return `${y}-${String(mo).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+};
 const drcr = (n: number) => `${f2(Math.abs(n))} ${n >= 0 ? 'Dr' : 'Cr'}`;
 type Side = 'Dr' | 'Cr';
 const flip = (s: Side): Side => (s === 'Dr' ? 'Cr' : 'Dr');
@@ -675,8 +688,11 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
   async function save(): Promise<Saved | null> {
     try {
       const ls = real();
+      const date = isoOf(dateI.value);
+      if (!date) { toast('Invalid date — enter it as DD-MM-YYYY (e.g. 07-12-2026)', true); dateI.focus(); dateI.select(); return null; }
+      dateI.value = dmy(date);
       const body = {
-        type, no: noI.value.trim(), date: isoOf(dateI.value), narration: narrI.value,
+        type, no: noI.value.trim(), date, narration: narrI.value,
         lines: ls.map((l) => ({ ledger_id: l.ledger!.id, debit: l.side === 'Dr' ? l.amount : 0, credit: l.side === 'Cr' ? l.amount : 0 })),
         adjustments: ls.flatMap((l) => l.adj.map((a) => ({ bill_id: a.bill?.id ?? null, amount: a.amount, remark: a.remark }))),
       };
@@ -730,7 +746,12 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
       return true;
     }
     // As in MARG, Enter on the date goes straight to the LEDGERS list (the number is given on save).
-    if (t === dateI && k === 'Enter') { showDay(); firstStep(); return true; }
+    if (t === dateI && k === 'Enter') {
+      const iso = isoOf(dateI.value);
+      if (!iso) { toast('Invalid date — enter it as DD-MM-YYYY (e.g. 07-12-2026)', true); dateI.select(); return true; }
+      dateI.value = dmy(iso);
+      showDay(); firstStep(); return true;
+    }
     if (t === dateI && k === 'ArrowDown') { noI.focus(); return true; }
     if (t === noI && k === 'Enter') { firstStep(); return true; }
     if (t === noI && k === 'ArrowUp') { dateI.focus(); return true; }
