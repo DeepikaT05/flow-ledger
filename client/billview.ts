@@ -132,6 +132,33 @@ export async function billAlteration(list: BillRef[], index: number, onChange?: 
     addExportToMargBar(bar, { onCsv: exportBillCsv, onPdf: () => run('view') });
     screen.prepend(bar);
     screen.querySelectorAll<HTMLButtonElement>('.bv-btns button').forEach((el) => el.addEventListener('click', () => { btn = Number(el.dataset.k); run(BUTTONS[btn][2]); }));
+    screen.querySelectorAll<HTMLTableRowElement>('.marg-rows tbody tr').forEach((tr, k) => {
+      if (k < lines.length) tr.addEventListener('click', () => selectRow(k));
+    });
+    const curTr = screen.querySelector<HTMLTableRowElement>('.marg-rows tbody tr.cur');
+    if (curTr) curTr.scrollIntoView({ block: 'nearest' });
+  }
+
+  function selectRow(next: number) {
+    if (!b?.lines?.length) return;
+    row = Math.max(0, Math.min(b.lines.length - 1, next));
+    const trs = screen.querySelectorAll<HTMLTableRowElement>('.marg-rows tbody tr');
+    trs.forEach((tr, k) => tr.classList.toggle('cur', k === row));
+    const curTr = trs[row];
+    if (curTr) curTr.scrollIntoView({ block: 'nearest' });
+    const cur = b.lines[row];
+    const info1 = screen.querySelector('.marg-foot .info1');
+    if (info1 && cur) {
+      const bs = info1.querySelectorAll(':scope > div > b');
+      if (bs[0]) bs[0].textContent = `${cur.item_name} ${cur.pack ?? ''}`;
+      if (bs[1]) bs[1].textContent = cur.batch ?? '';
+      if (bs[2]) bs[2].textContent = expShort(cur.expiry ?? '');
+    }
+  }
+
+  function selectBtn(next: number) {
+    btn = (next + BUTTONS.length) % BUTTONS.length;
+    screen.querySelectorAll<HTMLButtonElement>('.bv-btns button').forEach((el, k) => el.classList.toggle('on', k === btn));
   }
 
   function exportBillCsv() {
@@ -232,15 +259,17 @@ export async function billAlteration(list: BillRef[], index: number, onChange?: 
 
   w.onKey = (_e, k) => {
     if (k === 'Alt+X') { exportBillCsv(); return true; }
-    if (k === 'ArrowRight' || k === 'Tab') { btn = (btn + 1) % BUTTONS.length; draw(); return true; }
-    if (k === 'ArrowLeft' || k === 'Shift+Tab') { btn = (btn - 1 + BUTTONS.length) % BUTTONS.length; draw(); return true; }
-    if (k === 'ArrowDown') { if (row < b.lines.length - 1) { row++; draw(); } return true; }
-    if (k === 'ArrowUp') { if (row > 0) { row--; draw(); } return true; }
+    if (k === 'ArrowRight' || k === 'Tab') { selectBtn(btn + 1); return true; }
+    if (k === 'ArrowLeft' || k === 'Shift+Tab') { selectBtn(btn - 1); return true; }
+    if (k === 'ArrowDown') { if (row < b.lines.length - 1) selectRow(row + 1); return true; }
+    if (k === 'ArrowUp') { if (row > 0) selectRow(row - 1); return true; }
+    if (k === 'Home') { selectRow(0); return true; }
+    if (k === 'End') { selectRow(b.lines.length - 1); return true; }
     if (k === 'PageDown') { run('next'); return true; }
     if (k === 'PageUp') { run('previous'); return true; }
     if (k === 'Enter') { run(BUTTONS[btn][2]); return true; }
     const hit = BUTTONS.findIndex(([t, hi]) => t[hi].toUpperCase() === k);
-    if (k.length === 1 && hit >= 0) { btn = hit; draw(); run(BUTTONS[hit][2]); return true; }
+    if (k.length === 1 && hit >= 0) { selectBtn(hit); run(BUTTONS[hit][2]); return true; }
     return false;
   };
   await load();
