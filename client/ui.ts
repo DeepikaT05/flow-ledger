@@ -212,9 +212,10 @@ export function openWin(title: string, size: 'full' | 'wide' | 'mid' | 'small' =
 export async function handleWinKey(e: KeyboardEvent, key: string): Promise<boolean> {
   const w = topWin();
   if (!w) return false;
-  if (w.onKey?.(e, key)) { e.preventDefault(); return true; }
+  if (w.onKey?.(e, key)) { e.preventDefault(); e.stopPropagation(); return true; }
   if (key === 'Escape') {
     e.preventDefault();
+    e.stopPropagation();
     if (w.beforeEsc && !(await w.beforeEsc())) return true;
     w.close();
     return true;
