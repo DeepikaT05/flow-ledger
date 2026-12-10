@@ -76,8 +76,12 @@ const JW_COLS: Fld[][] = [
 ];
 const JW_DEFAULTS: Record<string, string> = {
   jw_gw: '0.000', jw_less: '0.000', jw_nw: '0.000', jw_mkg: '5.00 %',
-  jw_purity_unit: '%', jw_purity: '100', jw_making_unit: '%', jw_making: '5', jw_polish_unit: '%', jw_polish: '0',
+  jw_purity_unit: '%', jw_purity: '100', jw_making_unit: '%', jw_making: '5', jw_polish_unit: 'GM', jw_polish: '0',
   jw_weight: '0', jw_diamond: 'No', jw_stone: 'No', jw_tray: '', jw_metal: 'SILVER', jw_prefix: 'PA',
+  group_on: 'Yes', jw_diamond_stone: 'Yes', jw_orn_type: 'Ornaments-Silver', jw_rate_type: 'Cur.Rates',
+  jw_rate_of: '1', jw_extra_goods: '0', jw_extra_name: '', jw_pcs_set: '1', jw_ref_wise: 'YES',
+  jw_job_hsn_on: 'Yes', jw_job_hsn: '', jw_job_local: 'Taxable', jw_job_sgst: '0', jw_job_cgst: '0', jw_job_igst: '0',
+  jw_photo: 'No',
 };
 
 const DEFAULTS: Record<string, string> = {
@@ -98,9 +102,20 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
     let det: Record<string, string> = {};
     try { det = JSON.parse(existing?.details || '{}'); } catch { /* bad JSON: start empty */ }
     const v: Record<string, string> = { ...DEFAULTS, ...(jewel ? JW_DEFAULTS : {}), ...det };
+    if (jewel && !det.jw_orn_type) {
+      v.jw_orn_type = String(v.jw_metal || '').toUpperCase() === 'GOLD' ? 'Ornaments-Gold' : 'Ornaments-Silver';
+    }
+    if (jewel && !det.jw_diamond_stone && (det.jw_diamond === 'No' && det.jw_stone === 'No')) {
+      v.jw_diamond_stone = 'No';
+    }
     for (const k of ITEM_COLS) if (existing && (existing as Record<string, unknown>)[k] != null) v[k] = String((existing as Record<string, unknown>)[k]);
     const gst = Number(existing?.gst_rate ?? 0);
     v.igst = String(gst); v.sgst = String(gst / 2); v.cgst = String(gst / 2);
+    if (jewel) {
+      v.jw_top_making = v.jw_making ?? '0';
+      v.jw_top_making_unit = v.jw_making_unit ?? '%';
+      v.jw_top_purity = v.jw_purity ?? '0';
+    }
     const cost = seeCost();
 
     const expShort = (e?: string) => {
@@ -130,13 +145,53 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
     const cell = (f: Fld | null, cls = '') => !f ? `<div class="pf-cell ${cls}"></div>` :
       `<div class="pf-cell ${cls}"><span class="pf-l${f.small ? ' sm' : ''}">${esc(f.label)}</span><span class="pf-c">${f.sep ?? ':'}</span><span class="pf-v">${field(f)}</span></div>`;
 
-    const top = h('div', { class: 'pf-top' });
-    top.innerHTML = TOP.map((r) => r[1] || r[0]?.k === 'status'
-      ? `${cell(r[0])}${cell(r[1], 'mid')}${cell(r[2], 'right')}`
-      : `${cell(r[0], 'wide')}${cell(r[2], 'right')}`).join('');
-    const bottom = h('div', { class: 'pf-bottom' });
-    bottom.innerHTML = COLS.map((c) => `<div class="pf-col">${c.map((f) => cell(f)).join('')}</div>`).join('');
-    p.body.append(top, bottom);
+    if (jewel) {
+      p.el.classList.add('marg-prod-jw');
+      const jwTop = h('div', { class: 'pf-jw-main' });
+      const sel = (k: string, opts: string[], w = '78px') =>
+        `<select data-k="${k}" style="width:${w}">${opts.map((o) => `<option${o === v[k] ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+      const txt = (k: string, w = '260px', upper = true) =>
+        `<input data-k="${k}" class="pf-txt${upper ? ' up' : ''}" value="${esc(v[k] ?? '')}" autocomplete="off" spellcheck="false" style="width:${w}">`;
+      const numIn = (k: string, dec = 2, w = '100px', ro = false) =>
+        `<input data-k="${k}" class="pf-num" data-dec="${dec}" value="${fmt(v[k], dec)}" autocomplete="off" style="width:${w}"${ro ? ' readonly tabindex="-1"' : ''}>`;
+      const row1 = (lbl: string, valHtml: string) =>
+        `<div class="pf-jw-row"><span class="pf-jw-l">${esc(lbl)}</span><span class="pf-jw-c">:</span><span class="pf-jw-v">${valHtml}</span></div>`;
+      const row2 = (l1: string, v1: string, l2: string, v2: string) =>
+        `<div class="pf-jw-row two"><span class="pf-jw-l">${esc(l1)}</span><span class="pf-jw-c">:</span><span class="pf-jw-v">${v1}</span><span class="pf-jw-l2">${esc(l2)}</span><span class="pf-jw-c2">:</span><span class="pf-jw-v2">${v2}</span></div>`;
+
+      jwTop.innerHTML = [
+        row1('GROUP', `${sel('group_on', YN, '64px')}&nbsp;&nbsp;${txt('group', '280px')}`),
+        row1('SALT', `${sel('salt_on', YN, '64px')}&nbsp;&nbsp;${txt('salt', '280px')}`),
+        row1('CODE', txt('code', '220px')),
+        row1('Product', txt('name', '360px')),
+        row1('Barcode', txt('barcode', '260px')),
+        row1('HSN/SAC', `${sel('hsn_on', YN, '64px')}&nbsp;&nbsp;${txt('hsn', '180px')}`),
+        row1('SGST', `${sel('local', ['Taxable', 'Tax Paid', 'Exempted'], '96px')}&nbsp;<span class="pf-jw-inline">%</span>${numIn('sgst', 2, '72px')}<span class="pf-jw-inline">CGST %:</span>${numIn('cgst', 2, '72px', true)}<span class="pf-jw-inline">IGST %:</span>${numIn('igst', 2, '72px')}`),
+        row2('Unit', txt('unit', '120px'), 'Diamond/Stone', sel('jw_diamond_stone', YN, '64px')),
+        row2('Type', sel('jw_orn_type', ['Ornaments-Silver', 'Ornaments-Gold', 'Diamond', 'Other'], '160px'), 'Rate', sel('jw_rate_type', ['Cur.Rates', 'Fix Rate', 'MRP'], '104px')),
+        row2('Margin %', `<input data-k="min_margin" class="pf-num" data-dec="2" value="${Number(v.min_margin) ? fmt(v.min_margin, 2) : ''}" autocomplete="off" style="width:100px">`, 'Rate of', `${numIn('jw_rate_of', 0, '56px')}<span class="pf-jw-unit">/Unit</span>`),
+        row2('Making', numIn('jw_top_making', 2, '100px'), 'Charge on', sel('jw_top_making_unit', ['%', 'GM', 'PCS', 'FIX'], '64px')),
+        row2('Polish', numIn('jw_polish', 3, '100px'), 'Charge on', sel('jw_polish_unit', ['GM', 'GWt', '%', 'PCS', 'FIX'], '64px')),
+        row2('Extra Goods', numIn('jw_extra_goods', 2, '100px'), 'Name', txt('jw_extra_name', '180px')),
+        row2('Weight', numIn('jw_weight', 3, '100px'), 'PCS/SET', numIn('jw_pcs_set', 0, '60px')),
+        row2('Type', txt('type', '120px'), 'Hide', txt('hide', '70px')),
+        row1('Purity %', numIn('jw_top_purity', 3, '100px')),
+        row1('REF. WISE STOCK', sel('jw_ref_wise', ['YES', 'NO'], '124px')),
+        row1('Discount', sel('discount', ['Applicable', 'No Discount', 'No Scheme', 'No Sch+Disc'], '124px')),
+        row1('JOB HSN/SA', `${sel('jw_job_hsn_on', YN, '64px')}&nbsp;&nbsp;${txt('jw_job_hsn', '180px')}`),
+        row1('JOB SGST', `${sel('jw_job_local', ['Taxable', 'Tax Paid', 'Exempted'], '96px')}&nbsp;<span class="pf-jw-inline">%</span>${numIn('jw_job_sgst', 2, '72px')}<span class="pf-jw-inline">CGST %:</span>${numIn('jw_job_cgst', 2, '72px', true)}<span class="pf-jw-inline">IGST %:</span>${numIn('jw_job_igst', 2, '72px')}`),
+        row1('PHOTO', sel('jw_photo', ['No', 'Yes'], '64px')),
+      ].join('');
+      p.body.append(jwTop);
+    } else {
+      const top = h('div', { class: 'pf-top' });
+      top.innerHTML = TOP.map((r) => r[1] || r[0]?.k === 'status'
+        ? `${cell(r[0])}${cell(r[1], 'mid')}${cell(r[2], 'right')}`
+        : `${cell(r[0], 'wide')}${cell(r[2], 'right')}`).join('');
+      const bottom = h('div', { class: 'pf-bottom' });
+      bottom.innerHTML = COLS.map((c) => `<div class="pf-col">${c.map((f) => cell(f)).join('')}</div>`).join('');
+      p.body.append(top, bottom);
+    }
 
     const byKey = (k: string) => p.body.querySelector(`[data-k="${k}"]`) as HTMLInputElement | HTMLSelectElement;
 
@@ -334,6 +389,41 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
       });
       (byKey('name') as HTMLInputElement | null)?.addEventListener('input', updateJewelQr);
       (byKey('barcode') as HTMLInputElement | null)?.addEventListener('input', updateJewelQr);
+
+      // Sync top Jewellery form fields with JEWELLERY DETAIL section
+      const topMkVal = byKey('jw_top_making') as HTMLInputElement | null;
+      const topMkUnit = byKey('jw_top_making_unit') as HTMLSelectElement | null;
+      const topPur = byKey('jw_top_purity') as HTMLInputElement | null;
+      const botPur = byKey('jw_purity') as HTMLInputElement | null;
+      const ornType = byKey('jw_orn_type') as HTMLSelectElement | null;
+      const jsg = byKey('jw_job_sgst') as HTMLInputElement | null;
+      const jcg = byKey('jw_job_cgst') as HTMLInputElement | null;
+      const jig = byKey('jw_job_igst') as HTMLInputElement | null;
+
+      topMkVal?.addEventListener('input', () => {
+        if (mkValEl) mkValEl.value = topMkVal.value;
+        if (mkgEl) mkgEl.value = `${topMkVal.value} ${topMkUnit?.value || '%'}`;
+        updateJewelQr();
+      });
+      topMkUnit?.addEventListener('change', () => {
+        if (mkUnitEl) mkUnitEl.value = topMkUnit.value;
+        if (mkgEl) mkgEl.value = `${topMkVal?.value || '0'} ${topMkUnit.value}`;
+        updateJewelQr();
+      });
+      mkValEl?.addEventListener('input', () => { if (topMkVal) topMkVal.value = mkValEl.value; });
+      mkUnitEl?.addEventListener('change', () => { if (topMkUnit) topMkUnit.value = mkUnitEl.value; });
+      topPur?.addEventListener('input', () => { if (botPur) botPur.value = topPur.value; });
+      botPur?.addEventListener('input', () => { if (topPur) topPur.value = botPur.value; });
+      ornType?.addEventListener('change', () => {
+        if (!metalEl) return;
+        if (ornType.value.includes('Gold')) metalEl.value = 'GOLD';
+        else if (ornType.value.includes('Silver')) metalEl.value = 'SILVER';
+        else metalEl.value = 'OTHER';
+        updateJewelQr();
+      });
+      jsg?.addEventListener('input', () => { const n = Number(jsg.value) || 0; if (jcg) jcg.value = fmt(n, 2); if (jig) jig.value = fmt(n * 2, 2); });
+      jig?.addEventListener('input', () => { const n = Number(jig.value) || 0; if (jcg) jcg.value = fmt(n / 2, 2); if (jsg) jsg.value = fmt(n / 2, 2); });
+
       updateJewelQr();
     }
     p.body.querySelectorAll<HTMLInputElement>('input.up').forEach((el) => el.addEventListener('input', () => {
@@ -379,7 +469,7 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
       if (!(await confirmBox('Save ?'))) { inputs[inputs.length - 1].focus(); return; }
       const out: Record<string, string> = {};
       for (const el of p.body.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-k]')) out[el.dataset.k!] = el.value.trim();
-      const { sgst: _s, cgst: _c, igst, ...rest } = out;
+      const { sgst: _s, cgst: _c, igst, jw_top_making: _tm, jw_top_making_unit: _tmu, jw_top_purity: _tp, ...rest } = out;
       const gstVal = Number(igst) || (Number(_s) * 2) || (Number(_c) * 2) || 0;
       const body: Record<string, unknown> = { gst_rate: gstVal, opening_stock: existing?.opening_stock ?? 0 };
       const details: Record<string, string> = { ...det };
@@ -393,7 +483,7 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
       if (!cost) { delete body.purchase_rate; delete details.cost; if (isNew) body.purchase_rate = 0; }
 
       // Validate & normalize Expiry
-      let cleanExp = out.expiry?.trim() || '';
+      let cleanExp = out.expiry !== undefined ? out.expiry.trim() : (existing?.expiry ?? '');
       if (cleanExp) {
         const m = cleanExp.match(/^(\d{1,2})[/-]?(\d{2}|\d{4})$/);
         if (m) {

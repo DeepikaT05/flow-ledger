@@ -1869,6 +1869,23 @@ table.jw-grid-bill td, table.jw-grid-bill th { font-size: 16px; }
 /* JEWELLERY business: the item master's JEWELLERY DETAIL block */
 .marg-prod .pf-jw { border-top: 1px solid #6c7a86; }
 .marg-prod .pf-jw-h { background: var(--marg-bar); color: #fff; font-weight: bold; font-size: 13px; padding: 3px 12px; font-family: Arial, sans-serif; }
+.win.marg.marg-prod.marg-prod-jw .win-body { background: #f4f7e8; }
+.pf-jw-main { padding: 10px 24px 10px 44px; background: #f4f7e8; display: flex; flex-direction: column; gap: 1px; }
+.pf-jw-row { display: flex; align-items: center; min-height: 23px; white-space: nowrap; }
+.pf-jw-l { font-family: "Courier New", Courier, monospace; font-weight: bold; font-size: 18px; color: #10203f; width: 170px; flex: none; letter-spacing: .3px; }
+.pf-jw-c { font-family: "Courier New", Courier, monospace; font-weight: bold; font-size: 18px; color: #10203f; width: 22px; flex: none; }
+.pf-jw-v { display: flex; align-items: center; min-width: 0; }
+.pf-jw-row.two .pf-jw-v { width: 245px; flex: none; }
+.pf-jw-l2 { font-family: "Courier New", Courier, monospace; font-weight: bold; font-size: 18px; color: #10203f; width: 155px; flex: none; margin-left: 16px; }
+.pf-jw-c2 { font-family: "Courier New", Courier, monospace; font-weight: bold; font-size: 18px; color: #10203f; width: 22px; flex: none; }
+.pf-jw-v2 { display: flex; align-items: center; min-width: 0; }
+.pf-jw-inline { font-family: "Courier New", Courier, monospace; font-weight: bold; font-size: 17px; color: #10203f; margin: 0 6px 0 10px; }
+.pf-jw-unit { font-family: "Courier New", Courier, monospace; font-weight: bold; font-size: 18px; color: #10203f; margin-left: 2px; }
+.win.marg.marg-prod-jw .pf-jw-main input { font-family: "Courier New", Courier, monospace; font-weight: bold; font-size: 18px; color: #1f4e94; border: none; background: transparent; padding: 0 3px; height: 22px; }
+.win.marg.marg-prod-jw .pf-jw-main input.pf-num { text-align: right; }
+.win.marg.marg-prod-jw .pf-jw-main input:focus { background: #1c4f9c; color: #fff; outline: none; }
+.win.marg.marg-prod-jw .pf-jw-main select { font-family: Tahoma, "Segoe UI", sans-serif; font-size: 13px; background: #fff; color: #000; border: 1px solid #8a8a8a; height: 21px; padding: 0 2px; }
+.win.marg.marg-prod-jw .pf-jw-main select:focus { background: #1c4f9c; color: #fff; outline: none; }
 /* JEWELLERY: AVAILABLE STOCKS / Ref. and PARTY HISTORY */
 .jw-refs { background: #e4f0fb; font-family: "Courier New", Consolas, monospace; }
 .jw-refs-list { max-height: 330px; overflow: auto; }
