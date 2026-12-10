@@ -242,7 +242,7 @@ table.marg-grid td input { width: 100%; border: none; background: transparent; f
 table.marg-grid td input:focus { background: var(--marg-sel); color: #fff; outline: none; }
 table.marg-grid td input.num, table.marg-grid td.n input { text-align: right; }
 table.marg-grid td input.exp-inp, table.marg-grid td.c input { text-align: center; }
-.marg-rows { flex: 1; overflow: auto; }
+.marg-rows { flex: 1; overflow: auto; scroll-padding-top: 38px; }
 .marg-foot { display: grid; grid-template-columns: 1.5fr 1fr 1.2fr; border-top: 1px solid #b9c7d2; font-size: 16px; }
 .marg-foot > div { padding: 6px 12px; border-right: 1px solid #cfdae4; }
 .marg-foot .k { color: var(--marg-lbl); display: inline-block; min-width: 88px; }
@@ -260,7 +260,7 @@ table.marg-grid td input.exp-inp, table.marg-grid td.c input { text-align: cente
 .win.marg-pop { border: 2px solid #555; }
 .marg-pop .win-body { padding: 0; background: #fff; display: flex; flex-direction: column; height: 100%; }
 .marg-list { font-family: "Courier New", Consolas, monospace; display: flex; flex-direction: column; height: 100%; background: #fff; font-weight: bold; }
-.marg-list .rows { flex: 1; overflow: auto; }
+.marg-list .rows { flex: 1; overflow: auto; scroll-padding-top: 38px; }
 .marg-list table { width: 100%; border-collapse: collapse; font-size: 19px; font-weight: bold; table-layout: fixed; }
 .marg-list th { position: sticky; top: 0; background: #fff; color: var(--marg-lbl); text-align: left; padding: 5px 10px; border-bottom: 2px solid #333; font-weight: bold; font-size: 18px; }
 .marg-list td { padding: 3px 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: bold; }

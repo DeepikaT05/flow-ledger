@@ -409,31 +409,11 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     findInput.select();
   });
   findInput.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'PageDown' || e.key === 'PageUp') {
-      e.preventDefault();
-      e.stopPropagation(); // handled here — don't let the window's onKey move the row again
-      const page = Math.max(1, Math.floor(rowsBox.clientHeight / 24) - 1);
-      const step: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };
-      if (e.key in step && view.length) {
-        sel = Math.min(view.length - 1, Math.max(0, sel + step[e.key]));
-        draw();
-      }
-      return;
-    }
-    if (e.key === 'Enter') {
+    if (e.key === 'Escape' && findInput.value) {
       e.preventDefault();
       e.stopPropagation();
-      if (view[sel]) itemDisplay(view[sel], stores);
-      return;
-    }
-    if (e.key === 'Escape') {
-      if (findInput.value) {
-        e.preventDefault();
-        e.stopPropagation();
-        findInput.value = '';
-        applyFilter();
-        return;
-      }
+      findInput.value = '';
+      applyFilter();
     }
   });
 
@@ -1852,31 +1832,11 @@ export async function batchStock(initialStores: string[] = ['MAIN STORE']) {
     findInput.select();
   });
   findInput.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'PageDown' || e.key === 'PageUp') {
-      e.preventDefault();
-      e.stopPropagation(); // handled here — don't let the window's onKey move the row again
-      const page = Math.max(1, Math.floor(rowsBox.clientHeight / 24) - 1);
-      const step: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };
-      if (e.key in step && displayRows.length) {
-        sel = Math.min(displayRows.length - 1, Math.max(0, sel + step[e.key]));
-        draw();
-      }
-      return;
-    }
-    if (e.key === 'Enter') {
+    if (e.key === 'Escape' && findInput.value) {
       e.preventDefault();
       e.stopPropagation();
-      openCurrentRegister();
-      return;
-    }
-    if (e.key === 'Escape') {
-      if (findInput.value) {
-        e.preventDefault();
-        e.stopPropagation();
-        findInput.value = '';
-        applyFilter();
-        return;
-      }
+      findInput.value = '';
+      applyFilter();
     }
   });
 
