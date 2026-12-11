@@ -103,7 +103,7 @@ export async function todaysGoldRates() {
         return true;
       }
       if (i < inputs.length - 1) { inputs[i + 1].focus(); return true; }
-      save().then((ok) => { if (ok) p.close(); });
+      save().then((ok) => { if (ok) { p.close(); makingChargesGeneral(); } });
       return true;
     }
     if (k === 'ArrowDown' && i < inputs.length - 1) { inputs[i + 1].focus(); return true; }
