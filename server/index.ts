@@ -775,6 +775,141 @@ app.get('/api/jewel/next-ref', h((req) => {
   const max = rows.reduce((m, r) => Math.max(m, Number(String(r.batch).slice(prefix.length).replace(/\D/g, '')) || 0), 0);
   return { ref: `${prefix}${String(max + 1).padStart(6, '0')}` };
 }));
+// ---------------------------------------------------------------- jewellery: rates, making, stock valuation
+// MARG ERP 9+ (Gold edition): Masters → Rate & Discount Master → Gold Rates & Makings.
+// TODAY'S GOLD RATES keeps one row per date (the latest on or before a bill date is used);
+// MAKING CHARGES → GENERAL keeps a Sale / Purchase making rate per item GROUP.
+function ensureJewelTables(d: typeof db) {
+  d.exec(`CREATE TABLE IF NOT EXISTS jw_rates (
+      date TEXT PRIMARY KEY, gold_sale REAL NOT NULL DEFAULT 0, gold_purchase REAL NOT NULL DEFAULT 0,
+      silver_sale REAL NOT NULL DEFAULT 0, silver_purchase REAL NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+    CREATE TABLE IF NOT EXISTS jw_group_making (
+      grp TEXT PRIMARY KEY COLLATE NOCASE, sale_rate REAL NOT NULL DEFAULT 0, purchase_rate REAL NOT NULL DEFAULT 0);`);
+}
+/** Only a company created with Business Type JEWELLERY may use these screens. */
+function requireJewel(req: Request) {
+  const sysCo = companyRow(authOf(req).companyId);
+  const det = JSON.parse(String((sysCo as { details?: string } | undefined)?.details ?? '{}')) as Record<string, string>;
+  if (!/JEWEL/i.test(String(det.business ?? ''))) throw new Error('This option is only for Jewellery companies');
+}
+const itemGroupOf = (details: unknown) => {
+  try { return String((JSON.parse(String(details || '{}')) as Record<string, unknown>).group ?? '').trim().toUpperCase(); } catch { return ''; }
+};
+const BLANK_GROUP = '-BLANK-';
+
+/** The rates in force on a date: the latest TODAY'S GOLD RATES row on or before it. */
+app.get('/api/jewel/rates', h((req) => {
+  requireJewel(req);
+  ensureJewelTables(db);
+  const date = req.query.date ? isoDate(req.query.date) : new Date().toISOString().slice(0, 10);
+  const r = db.prepare('SELECT * FROM jw_rates WHERE date<=? ORDER BY date DESC LIMIT 1').get(date) as Row | undefined;
+  return { date, rate_date: r?.date ?? '', gold_sale: num(r?.gold_sale), gold_purchase: num(r?.gold_purchase),
+    silver_sale: num(r?.silver_sale), silver_purchase: num(r?.silver_purchase) };
+}));
+app.put('/api/jewel/rates', h((req) => {
+  requireJewel(req);
+  ensureJewelTables(db);
+  const b = req.body ?? {};
+  const date = isoDate(b.date);
+  const v = (k: string) => { const n = r2(num(b[k])); if (n < 0) throw new Error('Rate cannot be negative'); return n; };
+  db.prepare(`INSERT INTO jw_rates (date,gold_sale,gold_purchase,silver_sale,silver_purchase) VALUES (?,?,?,?,?)
+    ON CONFLICT(date) DO UPDATE SET gold_sale=excluded.gold_sale, gold_purchase=excluded.gold_purchase,
+      silver_sale=excluded.silver_sale, silver_purchase=excluded.silver_purchase, updated_at=datetime('now','localtime')`)
+    .run(date, v('gold_sale'), v('gold_purchase'), v('silver_sale'), v('silver_purchase'));
+  return { ok: true, date };
+}));
+
+/** Item GROUPs (from the item master) with their making rates; -BLANK- = items with no group. */
+function jewelGroups() {
+  ensureJewelTables(db);
+  const groups = new Set<string>();
+  for (const r of db.prepare('SELECT details FROM items').all() as { details: string }[]) groups.add(itemGroupOf(r.details) || BLANK_GROUP);
+  const rates = new Map((db.prepare('SELECT grp, sale_rate, purchase_rate FROM jw_group_making').all() as { grp: string; sale_rate: number; purchase_rate: number }[])
+    .map((r) => [r.grp.toUpperCase(), r]));
+  for (const g of rates.keys()) groups.add(g);
+  groups.add(BLANK_GROUP);
+  return [...groups]
+    .sort((a, b) => (a === BLANK_GROUP ? -1 : b === BLANK_GROUP ? 1 : a.localeCompare(b, 'en', { numeric: true })))
+    .map((g) => ({ group: g, sale_rate: num(rates.get(g)?.sale_rate), purchase_rate: num(rates.get(g)?.purchase_rate) }));
+}
+app.get('/api/jewel/groups', h((req) => { requireJewel(req); return jewelGroups(); }));
+app.put('/api/jewel/group-making', h((req) => {
+  requireJewel(req);
+  ensureJewelTables(db);
+  const grp = String(req.body?.group ?? '').trim().toUpperCase();
+  if (!grp) throw new Error('Select a group');
+  const sale = r2(num(req.body?.sale_rate)), pur = r2(num(req.body?.purchase_rate));
+  if (sale < 0 || pur < 0) throw new Error('Rate cannot be negative');
+  db.prepare(`INSERT INTO jw_group_making (grp,sale_rate,purchase_rate) VALUES (?,?,?)
+    ON CONFLICT(grp) DO UPDATE SET sale_rate=excluded.sale_rate, purchase_rate=excluded.purchase_rate`).run(grp, sale, pur);
+  return { ok: true };
+}));
+
+/**
+ * STOCK VALUATION (jewellery): every tag (Ref.) still in stock on the As-on date, under its
+ * GROUP and item — Set, Gross / Diamond / Stone / Net / Pure weight, making, and (with Sales
+ * Rate = Yes) the metal value at TODAY'S GOLD RATES. `groups` = comma list ('-BLANK-' for none).
+ */
+app.get('/api/reports/jewel-stock-valuation', h((req) => {
+  requireJewel(req);
+  ensureJewelTables(db);
+  const upto = req.query.upto ? isoDate(req.query.upto) : '9999-12-31';
+  const want = new Set(String(req.query.groups ?? '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean));
+  const sign = `CASE WHEN b.type IN (${IN_TYPES}) THEN 1 WHEN b.type IN (${OUT_TYPES}) THEN -1 ELSE 0 END`;
+  const j = (k: string) => `SUM(${sign} * COALESCE(json_extract(bi.jw,'$.${k}'),0))`;
+  const rows = db.prepare(`SELECT bi.item_id, i.name AS item_name, i.details AS item_details, UPPER(TRIM(bi.batch)) AS ref,
+      SUM(${sign} * bi.qty) AS sets, ${j('gross')} AS gross, ${j('diamondWt')} AS dim_wt, ${j('diamondAmt')} AS dim_amt,
+      ${j('stoneWt')} AS stn_wt, ${j('stoneAmt')} AS stn_amt, ${j('net')} AS net, ${j('pure')} AS pure, ${j('polishWt')} AS polish_wt,
+      (SELECT x.jw FROM bill_items x JOIN bills xb ON xb.id=x.bill_id WHERE x.item_id=bi.item_id AND UPPER(TRIM(x.batch))=UPPER(TRIM(bi.batch))
+         AND xb.type IN (${IN_TYPES}) AND xb.date<=? AND x.jw IS NOT NULL ORDER BY xb.date DESC, x.id DESC LIMIT 1) AS jw
+    FROM bill_items bi JOIN bills b ON b.id=bi.bill_id JOIN items i ON i.id=bi.item_id
+    WHERE bi.jw IS NOT NULL AND COALESCE(bi.batch,'')<>'' AND b.date<=?
+    GROUP BY bi.item_id, UPPER(TRIM(bi.batch))`).all(upto, upto) as Row[];
+
+  const out: Row[] = [];
+  const seenRefs = new Set<string>();
+  for (const r of rows) {
+    seenRefs.add(String(r.ref));
+    const sets = r2(num(r.sets)), gross = r3(num(r.gross));
+    if (gross <= 0.0005 && sets <= 0) continue;   // sold out
+    let jw: Record<string, unknown> = {};
+    try { jw = JSON.parse(String(r.jw || '{}')); } catch { /* bad JSON */ }
+    // The making a customer pays: the purchase line's SALES DESCRIPTION, else its own making.
+    const sm = num(jw.sMaking);
+    out.push({
+      group: itemGroupOf(r.item_details) || BLANK_GROUP, item_id: r.item_id, item: r.item_name, ref: r.ref, sets, gross,
+      dim_wt: r3(num(r.dim_wt)), dim_amt: r2(num(r.dim_amt)), stn_wt: r3(num(r.stn_wt)), stn_amt: r2(num(r.stn_amt)),
+      net: r3(num(r.net)), pure: r3(num(r.pure)), polish_wt: r3(num(r.polish_wt)),
+      purity: num(jw.sPurity ?? jw.purity), purity_unit: String(jw.sPurityUnit ?? jw.purityUnit ?? '%'),
+      making: sm || num(jw.making), making_unit: String((sm ? jw.sMakingUnit : jw.makingUnit) ?? 'GM'),
+      metal: String(jw.metal ?? 'SILVER').toUpperCase(),
+    });
+  }
+  // Pieces entered in the item master (opening stock, Ref. = the item's code / barcode).
+  for (const it of db.prepare('SELECT * FROM items').all() as Row[]) {   // barcode / code exist only in some company files
+    let d: Record<string, unknown> = {};
+    try { d = JSON.parse(String(it.details || '{}')); } catch { /* bad JSON */ }
+    const gw = num(d.jw_gw ?? d.jw_weight);
+    if (gw <= 0) continue;
+    const ref = String(it.barcode || d.barcode || it.code || '').trim().toUpperCase();
+    if (!ref || seenRefs.has(ref)) continue;
+    const nw = num(d.jw_nw) || Math.max(0, gw - num(d.jw_less));
+    out.push({
+      group: itemGroupOf(it.details) || BLANK_GROUP, item_id: it.id, item: it.name, ref, sets: num(it.opening_stock) || 1, gross: r3(gw),
+      dim_wt: r3(num(d.jw_diamond_wt)), dim_amt: 0, stn_wt: r3(num(d.jw_less)), stn_amt: 0, net: r3(nw),
+      pure: r3(num(d.jw_pure) || nw * (num(d.jw_purity || 100) / 100)), polish_wt: 0,
+      purity: num(d.jw_purity || 100), purity_unit: String(d.jw_purity_unit || '%'),
+      making: num(d.jw_making), making_unit: String(d.jw_making_unit || '%'), metal: String(d.jw_metal || 'SILVER').toUpperCase(),
+    });
+  }
+  const filtered = want.size ? out.filter((r) => want.has(String(r.group))) : out;
+  filtered.sort((a, b) => String(a.group).localeCompare(String(b.group), 'en', { numeric: true })
+    || String(a.item).localeCompare(String(b.item)) || String(a.ref).localeCompare(String(b.ref), 'en', { numeric: true }));
+  const rate = db.prepare('SELECT * FROM jw_rates WHERE date<=? ORDER BY date DESC LIMIT 1').get(upto) as Row | undefined;
+  const making = Object.fromEntries(jewelGroups().map((g) => [g.group, g.sale_rate]));
+  return { upto, rates: { gold_sale: num(rate?.gold_sale), silver_sale: num(rate?.silver_sale), rate_date: rate?.date ?? '' }, group_making: making, rows: filtered };
+}));
+
 /**
  * PARTY HISTORY (jewellery bill): purchases / sales this year and month, balance, pending bills,
  * last payment and last bill, and the party's metal account (Gold / Silver pure weight).

@@ -279,9 +279,52 @@ type F = { k: keyof JwLine; label: string; sel?: string[]; unitOf?: keyof JwLine
  * The DESCRIPTION window of a jewellery SALE / PURCHASE line. Enter moves field to field;
  * End / F10 / Ctrl+W (or Enter on the last field) takes the line; Esc drops it.
  */
-export function jewelDetail(item: Item, purchase: boolean, init?: JwLine): Promise<JwLine | null> {
+/**
+ * A NEW bill line takes MARG's Gold Rates & Makings: the metal rate from TODAY'S GOLD RATES (items
+ * whose Rate is Cur.Rates) and, when the item has no making of its own, its GROUP's making from
+ * Making Charges->General (per gram). Editing an existing line keeps what it had.
+ */
+async function withCurrentRates(item: Item, purchase: boolean, init?: Partial<JwLine>): Promise<{ init?: Partial<JwLine>; saleRate: number }> {
+  const saleRate0 = Number(item.sale_rate ?? 0);
+  try {
+    const [rates, groups] = await Promise.all([
+      api<{ gold_sale: number; gold_purchase: number; silver_sale: number; silver_purchase: number }>('/jewel/rates'),
+      api<{ group: string; sale_rate: number; purchase_rate: number }[]>('/jewel/groups'),
+    ]);
+    let d: Record<string, string> = {};
+    try { d = JSON.parse((item as { details?: string }).details || '{}'); } catch { /* no details */ }
+    const base: JwLine = { ...blankJw(item, purchase), ...(init ?? {}) } as JwLine;
+    const gold = /GOLD/i.test(base.metal || '');
+    const silver = /SILVER/i.test(base.metal || '') || !base.metal;
+    const curSale = gold ? rates.gold_sale : silver ? rates.silver_sale : 0;
+    const curPur = gold ? rates.gold_purchase : silver ? rates.silver_purchase : 0;
+    const out: Partial<JwLine> = { ...(init ?? {}) };
+    if ((d.jw_rate_type || 'Cur.Rates') === 'Cur.Rates') {
+      const cur = purchase ? curPur : curSale;
+      if (cur > 0) out.rate = cur;
+    }
+    const g = groups.find((x) => x.group === (String(d.group || '').trim().toUpperCase() || '-BLANK-'));
+    if (g) {
+      if (purchase) {
+        if (!Number(base.making) && g.purchase_rate > 0) { out.making = g.purchase_rate; out.makingUnit = 'GM'; }
+        if (!Number(base.sMaking) && g.sale_rate > 0) { out.sMaking = g.sale_rate; out.sMakingUnit = 'GM'; }
+      } else if (!Number(base.making) && g.sale_rate > 0) { out.making = g.sale_rate; out.makingUnit = 'GM'; }
+    }
+    return { init: Object.keys(out).length ? out : init, saleRate: curSale > 0 && (d.jw_rate_type || 'Cur.Rates') === 'Cur.Rates' ? curSale : saleRate0 };
+  } catch {
+    return { init, saleRate: saleRate0 };   // rates not set up: the item master's rates stay
+  }
+}
+
+export async function jewelDetail(item: Item, purchase: boolean, init?: JwLine, fresh = false): Promise<JwLine | null> {
+  if (!fresh) return jewelDetailBox(item, purchase, init, Number(item.sale_rate ?? 0));
+  const cur = await withCurrentRates(item, purchase, init);
+  return jewelDetailBox(item, purchase, cur.init as JwLine | undefined, cur.saleRate);
+}
+
+function jewelDetailBox(item: Item, purchase: boolean, init: JwLine | undefined, saleRate0: number): Promise<JwLine | null> {
   return new Promise((resolve) => {
-    let j: JwLine = calcJw({ ...blankJw(item, purchase), ...(init ?? {}) }, Number(item.sale_rate ?? 0));
+    let j: JwLine = calcJw({ ...blankJw(item, purchase), ...(init ?? {}) }, saleRate0);
     const p = margPop('DESCRIPTION', '<span><b>Enter</b>-Next</span><span><b>F3</b>-Rate</span><span><b>F2</b>-Pure Weight</span><span><b>End/F10</b>-Accept</span><span><b>Esc</b>-Back</span>', '880px');
     p.el.classList.add('jw-pop');
     const left: F[] = [
@@ -353,7 +396,7 @@ export function jewelDetail(item: Item, purchase: boolean, init?: JwLine): Promi
 
     // Enter order: walk the window row by row (left then right), skipping worked-out fields.
     const order = [...box.querySelectorAll('input:not([readonly]), select')] as (HTMLInputElement | HTMLSelectElement)[];
-    const saleRate = Number(item.sale_rate ?? 0);
+    const saleRate = saleRate0;
     const read = () => {
       for (const el of order) {
         const k = (el.dataset.k ?? el.dataset.u) as keyof JwLine;

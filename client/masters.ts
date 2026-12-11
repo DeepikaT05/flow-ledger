@@ -21,7 +21,7 @@ import { companyScreen } from './companyform.ts';
 // ------------------------------------------------------------------ ledgers
 export async function ledgerForm(existing?: Partial<Ledger>, defaultGroup?: string): Promise<Ledger | null> {
   return ledgerScreen(existing, defaultGroup);
-}
+} 
 
 export async function ledgerList(group?: string) {
   const m = await import('./ledgers.ts');

@@ -776,7 +776,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
             init = jwFromRef(it, pick);
           }
         }
-        const jw = await jewelDetail(it, isPurchase(type) && type !== 'PURCHASE_RETURN', init as JwLine | undefined);
+        const jw = await jewelDetail(it, isPurchase(type) && type !== 'PURCHASE_RETURN', init as JwLine | undefined, true);
         if (!jw) { focusCell(rowIdx, 'name'); return; }
         rows[rowIdx] = {
           item_id: it.id, name: it.name.toUpperCase(), pack: (it.pack ?? '').toUpperCase(), qty: jw.sets, free: 0,

@@ -50,6 +50,10 @@ const ACTIONS: Record<string, (arg?: string) => unknown> = {
   'report.outstanding': (k) => R.outstanding(k!),
   'report.stock': (arg) => (arg === 'filtered' ? filteredStock() : currentStock()),
   'report.filtered_stock': () => filteredStock(),
+  // Jewellery company: tag-wise STOCK VALUATION; every other business keeps Current Stock.
+  'report.stockval': () => (currentCompanyJewel ? import('./jewelrates.ts').then((m) => m.jewelStockValuation()) : currentStock()),
+  'jewel.goldrates': () => (currentCompanyJewel ? import('./jewelrates.ts').then((m) => m.todaysGoldRates()) : toast('Gold Rates are only for Jewellery companies', true)),
+  'jewel.making': () => (currentCompanyJewel ? import('./jewelrates.ts').then((m) => m.makingChargesGeneral()) : toast('Making Charges are only for Jewellery companies', true)),
   'report.reorder': () => R.reorder(),
   'report.gp': () => R.grossProfit(),
   'report.mis': () => R.mis(),
@@ -220,6 +224,7 @@ function filterTree(items: MenuEntry[]): MenuEntry[] {
   const out: MenuEntry[] = [];
   for (const m of items) {
     if (m === '-') { if (out.length && out[out.length - 1] !== '-') out.push('-'); continue; }
+    if (m.jewel && !currentCompanyJewel) continue;
     if (m.children) {
       const kids = filterTree(m.children);
       // Greyed-out labels ("(not available yet)", "GST Version …") alone don't keep a menu open.
@@ -257,10 +262,15 @@ function pruneDead(items: MenuEntry[]): MenuEntry[] {
 const LIVE_MENU = pruneDead(MENU) as MenuItem[];
 const LIVE_USER_MENU = pruneDead(USER_MENU) as MenuItem[];
 let currentCompanyJewel = false;
+/** Jewellery-only menus (Gold Rates & Makings) leave the tree for every other business type. */
+function dropJewel(items: MenuEntry[]): MenuEntry[] {
+  return items.filter((m) => m === '-' || !m.jewel || currentCompanyJewel)
+    .map((m) => (m !== '-' && m.children ? { ...m, children: dropJewel(m.children) } : m));
+}
 let TREE: MenuItem[] = LIVE_MENU;
 function applyRole() {
   simpleMenu = isUserRole();
-  const rawTree = simpleMenu ? (filterTree(LIVE_USER_MENU) as MenuItem[]) : isSuper() ? LIVE_MENU : (filterTree(LIVE_MENU) as MenuItem[]);
+  const rawTree = simpleMenu ? (filterTree(LIVE_USER_MENU) as MenuItem[]) : isSuper() ? (dropJewel(LIVE_MENU) as MenuItem[]) : (filterTree(LIVE_MENU) as MenuItem[]);
   TREE = rawTree;
   closeMenu();
   renderQuick();

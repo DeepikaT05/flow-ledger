@@ -203,6 +203,8 @@ function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { d
     if (m === 'DELETE') return { need: [['voucher.modify'], ['feature.delete']] };
   }
 
+  // Jewellery Gold Rates & Makings: changing them is an item-master job; reading is open (bills use them).
+  if (/^\/jewel\/(rates|group-making)$/.test(p) && m !== 'GET') return { need: [['masters.item']] };
   const r = p.match(/^\/reports\/([a-z0-9-]+)/)?.[1];
   if (r) {
     const map: Record<string, string[]> = {
@@ -210,6 +212,7 @@ function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { d
       'trial-balance': ['reports.final'], 'stock-value': ['reports.final'],
       outstanding: ['reports.outstanding'],
       stock: ['reports.stock'], reorder: ['reports.stock'], 'batch-stock': ['reports.stock'],
+      'jewel-stock-valuation': ['reports.stock'],
       daybook: ['books.daybook'], 'day-book': ['books.daybook'], 'day-book-tformat': ['books.daybook'], 'sale-book': ['books.registers'],
       'gross-profit': ['reports.profit'],
       mis: ['reports.daily'], 'mode-of-payment': ['reports.daily'], 'item-sale': ['reports.daily'],

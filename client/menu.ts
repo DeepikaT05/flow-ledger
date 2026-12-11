@@ -13,6 +13,8 @@ export interface MenuItem {
   isNew?: boolean;
   disabled?: boolean;
   icon?: string; // small picture shown left of the label (Digital menu)
+  /** Shown only when the open company's Business Type is JEWELLERY. */
+  jewel?: boolean;
 }
 export type MenuEntry = MenuItem | '-';
 
@@ -226,6 +228,12 @@ export const MENU: MenuItem[] = [
               '-',
               { label: 'Import From Excel', hot: 'I', bold: true },
               { label: 'New Item Import Method', hot: 'N' },
+            ],
+          },
+          {
+            label: 'Gold Rates & Makings', hot: 'G', jewel: true, children: [
+              { label: "Today's Gold Rates", hot: 'T', action: 'jewel.goldrates' },
+              { label: 'Making Charges->General', hot: 'M', action: 'jewel.making' },
             ],
           },
           {
@@ -1232,7 +1240,7 @@ export const MENU: MenuItem[] = [
       { label: 'Batch Stock', hot: 'B', action: 'report.batch' },
       { label: 'Dump Stock', hot: 'D' },
       { label: 'Hold/Ban Stock', hot: 'H' },
-      { label: 'Stock Valuation', hot: 'V', action: 'report.stock' },
+      { label: 'Stock Valuation', hot: 'V', action: 'report.stockval' },
       '-',
       { label: 'Minimum Level Stock', hot: 'M', action: 'report.reorder' },
       { label: 'Maximum Level Stock', hot: 'x' },
