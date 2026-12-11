@@ -784,7 +784,10 @@ function ensureJewelTables(d: typeof db) {
       date TEXT PRIMARY KEY, gold_sale REAL NOT NULL DEFAULT 0, gold_purchase REAL NOT NULL DEFAULT 0,
       silver_sale REAL NOT NULL DEFAULT 0, silver_purchase REAL NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
     CREATE TABLE IF NOT EXISTS jw_group_making (
-      grp TEXT PRIMARY KEY COLLATE NOCASE, sale_rate REAL NOT NULL DEFAULT 0, purchase_rate REAL NOT NULL DEFAULT 0);`);
+      grp TEXT PRIMARY KEY COLLATE NOCASE, sale_rate REAL NOT NULL DEFAULT 0, purchase_rate REAL NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS jw_grp_rates (
+      kind TEXT NOT NULL, party_id INTEGER NOT NULL DEFAULT 0, grp TEXT NOT NULL COLLATE NOCASE,
+      rate1 REAL NOT NULL DEFAULT 0, rate2 REAL NOT NULL DEFAULT 0, PRIMARY KEY (kind, party_id, grp));`);
 }
 /** Only a company created with Business Type JEWELLERY may use these screens. */
 function requireJewel(req: Request) {
@@ -842,6 +845,49 @@ app.put('/api/jewel/group-making', h((req) => {
   if (sale < 0 || pur < 0) throw new Error('Rate cannot be negative');
   db.prepare(`INSERT INTO jw_group_making (grp,sale_rate,purchase_rate) VALUES (?,?,?)
     ON CONFLICT(grp) DO UPDATE SET sale_rate=excluded.sale_rate, purchase_rate=excluded.purchase_rate`).run(grp, sale, pur);
+  return { ok: true };
+}));
+
+/**
+ * GROUP-wise rates kept per party (party 0 = General):
+ *   MK = Making Charg/Polish (rate1 Sale, rate2 Purchase) — General lives in jw_group_making;
+ *   DS = Diamond/Stone Rates (rate1 Diamond per Crt, rate2 Stone per Crt).
+ */
+const GRP_KINDS = ['MK', 'DS'];
+function groupRates(kind: string, party: number) {
+  if (kind === 'MK' && !party) return jewelGroups().map((g) => ({ group: g.group, rate1: g.sale_rate, rate2: g.purchase_rate }));
+  const groups = jewelGroups().map((g) => g.group);
+  const rows = db.prepare('SELECT grp, rate1, rate2 FROM jw_grp_rates WHERE kind=? AND party_id=?').all(kind, party) as { grp: string; rate1: number; rate2: number }[];
+  const m = new Map(rows.map((r) => [r.grp.toUpperCase(), r]));
+  for (const g of m.keys()) if (!groups.includes(g)) groups.push(g);
+  return groups.map((g) => ({ group: g, rate1: num(m.get(g)?.rate1), rate2: num(m.get(g)?.rate2) }));
+}
+app.get('/api/jewel/group-rates', h((req) => {
+  requireJewel(req);
+  ensureJewelTables(db);
+  const kind = String(req.query.kind ?? '').toUpperCase();
+  if (!GRP_KINDS.includes(kind)) throw new Error('Unknown rate list');
+  return groupRates(kind, Number(req.query.party ?? 0) || 0);
+}));
+app.put('/api/jewel/group-rates', h((req) => {
+  requireJewel(req);
+  ensureJewelTables(db);
+  const b = req.body ?? {};
+  const kind = String(b.kind ?? '').toUpperCase();
+  if (!GRP_KINDS.includes(kind)) throw new Error('Unknown rate list');
+  const party = Number(b.party ?? 0) || 0;
+  if (party && !db.prepare('SELECT 1 FROM ledgers WHERE id=?').get(party)) throw new Error('Party not found');
+  const grp = String(b.group ?? '').trim().toUpperCase();
+  if (!grp) throw new Error('Select a group');
+  const r1 = r2(num(b.rate1)), r2v = r2(num(b.rate2));
+  if (r1 < 0 || r2v < 0) throw new Error('Rate cannot be negative');
+  if (kind === 'MK' && !party) {
+    db.prepare(`INSERT INTO jw_group_making (grp,sale_rate,purchase_rate) VALUES (?,?,?)
+      ON CONFLICT(grp) DO UPDATE SET sale_rate=excluded.sale_rate, purchase_rate=excluded.purchase_rate`).run(grp, r1, r2v);
+  } else {
+    db.prepare(`INSERT INTO jw_grp_rates (kind,party_id,grp,rate1,rate2) VALUES (?,?,?,?,?)
+      ON CONFLICT(kind,party_id,grp) DO UPDATE SET rate1=excluded.rate1, rate2=excluded.rate2`).run(kind, party, grp, r1, r2v);
+  }
   return { ok: true };
 }));
 

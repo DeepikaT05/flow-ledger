@@ -2024,3 +2024,6 @@ table.jw-grid-bill td, table.jw-grid-bill th { font-size: 16px; }
 .jv-foot .ln { margin-left: 20px; }
 .jv-foot .rt { margin-left: auto; }
 .win.jr-sel > .win-title { display: none !important; }
+.jv-top { display: flex; justify-content: flex-end; background: var(--marg-bar); color: #fff; font: bold 12px "Courier New", monospace; padding: 2px 10px; }
+.jr-grp .cap .pty { margin-left: 40px; color: var(--marg-lbl); }
+.win.jr-box .win-foot { display: none !important; }

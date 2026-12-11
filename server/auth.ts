@@ -204,7 +204,7 @@ function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { d
   }
 
   // Jewellery Gold Rates & Makings: changing them is an item-master job; reading is open (bills use them).
-  if (/^\/jewel\/(rates|group-making)$/.test(p) && m !== 'GET') return { need: [['masters.item']] };
+  if (/^\/jewel\/(rates|group-making|group-rates)$/.test(p) && m !== 'GET') return { need: [['masters.item']] };
   const r = p.match(/^\/reports\/([a-z0-9-]+)/)?.[1];
   if (r) {
     const map: Record<string, string[]> = {

@@ -96,7 +96,7 @@ export function permsForAction(action: string): string[] | null {
     case 'report.outstanding': case 'report.ageing': case 'report.credit_limits': return ['reports.outstanding'];
     // G.P. summaries need the profit power; the other summaries are daily / register reports.
     case 'report.summary': return arg.startsWith('GP') ? ['reports.profit'] : ['reports.daily', 'books.registers'];
-    case 'jewel.goldrates': case 'jewel.making': return ['masters.item'];
+    case 'jewel.goldrates': case 'jewel.making': case 'jewel.makingparty': case 'jewel.dstone': case 'jewel.dstoneparty': return ['masters.item'];
     case 'report.stockval':
     case 'report.stock': case 'report.filtered_stock': case 'report.negstock': case 'report.batch': case 'report.expiry': case 'report.near_expiry': case 'report.reorder': return ['reports.stock'];
     case 'report.gp': return ['reports.profit'];

@@ -112,37 +112,44 @@ export async function todaysGoldRates() {
   };
 }
 
-// ------------------------------------------------------------------ MAKING CHARGES → GENERAL (GROUP list)
-export async function makingChargesGeneral() {
-  let groups = await api<JwGroup[]>('/jewel/groups');
+// ------------------------------------------------------------------ GROUP RATE LISTS
+// Making Charg/Polish->General / ->Party and Diamond/Stone Rates->General / ->Party: the MARG
+// GROUP list with two rate columns; Enter-Change edits the first, then the second, and saves the row.
+interface GrpRate { group: string; rate1: number; rate2: number }
+type RateKind = 'MK' | 'DS';
+const KIND_COLS: Record<RateKind, [string, string]> = { MK: ['SALE RATE', 'PURCHASE RATE'], DS: ['DIAMOND RATE', 'STONE RATE'] };
+
+async function groupRateList(kind: RateKind, party?: { id: number; name: string }) {
+  let groups = await api<GrpRate[]>(`/jewel/group-rates?kind=${kind}&party=${party?.id ?? 0}`);
+  const [c1, c2] = KIND_COLS[kind];
   const w = openWin('GROUP', 'full', '');
   w.el.classList.add('marg', 'jr-win');
-  w.setFoot('<span><b>Enter</b>-Change</span><span><b>Esc</b>-Exit</span>');
+  w.setFoot('<span><b>Enter</b>-Change</span>');
   w.body.innerHTML = `<div class="jr-grp">
-      <div class="cap">GROUP</div>
-      <div class="hd"><span></span><span>SALE RATE</span><span>PURCHASE RATE</span></div>
+      <div class="cap">GROUP${party ? `<span class="pty">${esc(party.name.toUpperCase())}</span>` : ''}</div>
+      <div class="hd"><span></span><span>${c1}</span><span>${c2}</span></div>
       <div class="rows"></div>
       <div class="find">Find ? &gt;&gt; &nbsp;<span>[</span><input autocomplete="off" spellcheck="false"><span>]</span></div>
     </div>`;
   const rowsBox = w.body.querySelector('.rows') as HTMLElement;
   const find = w.body.querySelector('.find input') as HTMLInputElement;
   let sel = 0;
-  /** Which cell is being changed: 's' = sale rate, 'p' = purchase rate. */
-  let edit: 's' | 'p' | null = null;
-  const cell = (g: JwGroup, i: number, f: 's' | 'p') => {
-    const v = f === 's' ? g.sale_rate : g.purchase_rate;
+  /** Rows changed in this visit show their rates as 160.00, as MARG does. */
+  const changed = new Set<string>();
+  /** Which cell is being changed: 1 = first rate, 2 = second rate. */
+  let edit: 1 | 2 | null = null;
+  const cell = (g: GrpRate, i: number, f: 1 | 2) => {
+    const v = f === 1 ? g.rate1 : g.rate2;
     if (i === sel && edit === f) return `<span class="n"><input class="ed" value="${f2(v)}" autocomplete="off"></span>`;
-    return `<span class="n">${Number(v) ? String(r2(v)) : '0'}</span>`;
+    return `<span class="n">${changed.has(g.group) ? f2(v) : Number(v) ? String(r2(v)) : '0'}</span>`;
   };
   const draw = () => {
-    rowsBox.innerHTML = groups.map((g, i) => `<div class="r${i === sel ? ' sel' : ''}" data-i="${i}"><span>${esc(g.group)}</span>${cell(g, i, 's')}${cell(g, i, 'p')}</div>`).join('');
+    rowsBox.innerHTML = groups.map((g, i) => `<div class="r${i === sel ? ' sel' : ''}" data-i="${i}"><span>${esc(g.group)}</span>${cell(g, i, 1)}${cell(g, i, 2)}</div>`).join('');
     rowsBox.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
     const ed = rowsBox.querySelector('input.ed') as HTMLInputElement | null;
     if (ed) { ed.focus(); ed.select(); } else find.focus();
   };
-  const saveRow = async (g: JwGroup) => {
-    await api('/jewel/group-making', { method: 'PUT', body: { group: g.group, sale_rate: g.sale_rate, purchase_rate: g.purchase_rate } });
-  };
+  const saveRow = (g: GrpRate) => api('/jewel/group-rates', { method: 'PUT', body: { kind, party: party?.id ?? 0, group: g.group, rate1: g.rate1, rate2: g.rate2 } });
   find.addEventListener('input', () => {
     const q = find.value.trim().toUpperCase();
     if (!q) return;
@@ -154,7 +161,7 @@ export async function makingChargesGeneral() {
     const r = (e.target as HTMLElement).closest('[data-i]') as HTMLElement | null;
     if (r && !edit) { sel = Number(r.dataset.i); draw(); }
   });
-  rowsBox.addEventListener('dblclick', () => { if (!edit) { edit = 's'; draw(); } });
+  rowsBox.addEventListener('dblclick', () => { if (!edit) { edit = 1; draw(); } });
   w.beforeEsc = () => {
     if (edit) { edit = null; draw(); return false; }   // Esc leaves the cell, a second Esc the list
     return true;
@@ -166,8 +173,8 @@ export async function makingChargesGeneral() {
       if (k === 'Enter' && ed) {
         const v = Number(ed.value || 0);
         if (!Number.isFinite(v) || v < 0) { toast('Enter a valid rate', true); ed.select(); return true; }
-        if (edit === 's') { g.sale_rate = r2(v); edit = 'p'; draw(); return true; }
-        g.purchase_rate = r2(v);
+        if (edit === 1) { g.rate1 = r2(v); edit = 2; changed.add(g.group); draw(); return true; }
+        g.rate2 = r2(v);
         edit = null;
         saveRow(g).then(() => { sel = Math.min(groups.length - 1, sel + 1); draw(); })
           .catch((er) => { toast((er as Error).message, true); draw(); });
@@ -181,12 +188,22 @@ export async function makingChargesGeneral() {
     if (k === 'PageUp') { sel = Math.max(0, sel - 15); draw(); return true; }
     if (k === 'Home' || k === 'Ctrl+Home') { sel = 0; draw(); return true; }
     if (k === 'End' || k === 'Ctrl+End') { sel = groups.length - 1; draw(); return true; }
-    if (k === 'Enter' && g) { find.value = ''; edit = 's'; draw(); return true; }
+    if (k === 'Enter' && g) { find.value = ''; edit = 1; draw(); return true; }
     return false;
   };
   draw();
   w.onClose = () => { groups = []; };
 }
+
+/** The LEDGERS window first, as MARG does for the ->Party lists. */
+async function partyThen(kind: RateKind) {
+  const p = await (await import('./sale.ts')).pickParty();
+  if (p) await groupRateList(kind, { id: p.id, name: p.name });
+}
+export const makingChargesGeneral = () => groupRateList('MK');
+export const makingChargesParty = () => partyThen('MK');
+export const diamondStoneGeneral = () => groupRateList('DS');
+export const diamondStoneParty = () => partyThen('DS');
 
 // ------------------------------------------------------------------ STOCK VALUATION
 /**
@@ -467,6 +484,9 @@ function pleaseRelax() {
 }
 
 export async function jewelStockValuation() {
+  // MARG asks the store first (SELECT STORE with its CONTROL BOX), then the groups.
+  const stores = await (await import('./stock.ts')).selectStore();
+  if (!stores) return;
   const groups = (await api<JwGroup[]>('/jewel/groups')).map((g) => g.group);
   const chosen = await selectGroup(groups);
   if (!chosen) return;
@@ -481,7 +501,7 @@ export async function jewelStockValuation() {
     try {
       [data, company] = await Promise.all([
         api<ValData>(`/reports/jewel-stock-valuation?upto=${o.upto}&groups=${encodeURIComponent(chosen.join(','))}`),
-        api<{ name: string; address2?: string }>('/company'),
+        api<{ name: string; address2?: string; station?: string }>('/company'),
       ]);
     } catch (e) { done(); toast((e as Error).message, true); return; }
     done();
@@ -489,7 +509,7 @@ export async function jewelStockValuation() {
     valueRows(data);
     const cols = columns(o);
     const width = DESC_W + cols.reduce((s, c) => s + c.w, 0);
-    const lines = buildLines(data, o, { name: company.name.toUpperCase(), station: String(company.address2 ?? '').toUpperCase() });
+    const lines = buildLines(data, o, { name: company.name.toUpperCase(), station: String(company.station || company.address2 || '').toUpperCase() });
     const text = lines.map((l) => lineText(l, cols, width));
     if (o.act === 'excel') { exportCsv(data, o, cols); continue; }
     if (o.act === 'print') {
@@ -518,6 +538,7 @@ function viewReport(lines: Line[], text: string[], d: ValData, o: ValOpts, cols:
     w.el.classList.add('marg', 'jr-view');
     w.setFoot('');
     w.body.innerHTML = `<div class="jv">
+      <div class="jv-top"><span class="dt"></span></div>
       <div class="jv-page"></div>
       <div class="jv-foot"><span class="help">HELP</span><span>Find ? &nbsp;[</span><input autocomplete="off" spellcheck="false"><span>]</span>
         <span class="ln"></span><span>Enter-Edit &nbsp;F3-Save &nbsp;Tab-Line</span><span class="rt"></span></div></div>`;
@@ -527,14 +548,22 @@ function viewReport(lines: Line[], text: string[], d: ValData, o: ValOpts, cols:
     (w.body.querySelector('.jv-foot .rt') as HTMLElement).textContent = d.rates.rate_date && o.salesRate
       ? `Rate: Gold ${f2(d.rates.gold_sale)} Silver ${f2(d.rates.silver_sale)} (${dslash(d.rates.rate_date)})` : `As on ${dslash(o.upto)}`;
     page.innerHTML = text.map((t, i) => `<div class="l k-${lines[i].kind}" data-i="${i}">${esc(t) || '&nbsp;'}</div>`).join('');
+    const dtEl = w.body.querySelector('.jv-top .dt') as HTMLElement;
+    const tick = () => {
+      const n = new Date();
+      const dd = `${String(n.getDate()).padStart(2, '0')}/${String(n.getMonth() + 1).padStart(2, '0')}/${n.getFullYear()}`;
+      dtEl.textContent = `${dd}(${n.toLocaleDateString('en-US', { weekday: 'short' })})(F) ${n.toTimeString().slice(0, 8)}`;
+    };
+    tick();
+    const clock = window.setInterval(tick, 1000);
     const els = [...page.children] as HTMLElement[];
     // The bar moves over the lines that carry figures or names, as in MARG.
     const movable = (i: number) => !['dash', 'blank', 'colhd'].includes(lines[i].kind);
-    let sel = Math.max(0, lines.findIndex((l) => l.kind === 'tag' || l.kind === 'group'));
+    let sel = 0;   // MARG opens the view on Line:1
     const draw = () => {
       els.forEach((e, i) => e.classList.toggle('sel', i === sel));
       els[sel]?.scrollIntoView({ block: 'nearest' });
-      lnEl.textContent = `Line : ${sel + 1}`;
+      lnEl.textContent = `Line:${sel + 1}`;
     };
     const step = (dir: number, n = 1) => {
       let i = sel;
@@ -562,7 +591,7 @@ function viewReport(lines: Line[], text: string[], d: ValData, o: ValOpts, cols:
       document.body.append(a); a.click(); a.remove();
       toast('Report saved');
     };
-    w.onClose = () => resolve();
+    w.onClose = () => { clearInterval(clock); resolve(); };
     w.onKey = (_e, k) => {
       const pageN = Math.max(1, Math.floor(page.clientHeight / 22) - 1);
       if (k === 'ArrowDown') { step(1); return true; }

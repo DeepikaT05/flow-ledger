@@ -284,13 +284,22 @@ type F = { k: keyof JwLine; label: string; sel?: string[]; unitOf?: keyof JwLine
  * whose Rate is Cur.Rates) and, when the item has no making of its own, its GROUP's making from
  * Making Charges->General (per gram). Editing an existing line keeps what it had.
  */
-async function withCurrentRates(item: Item, purchase: boolean, init?: Partial<JwLine>): Promise<{ init?: Partial<JwLine>; saleRate: number }> {
+async function withCurrentRates(item: Item, purchase: boolean, init?: Partial<JwLine>, partyId = 0): Promise<{ init?: Partial<JwLine>; saleRate: number }> {
   const saleRate0 = Number(item.sale_rate ?? 0);
   try {
-    const [rates, groups] = await Promise.all([
+    type GR = { group: string; rate1: number; rate2: number };
+    const [rates, general, ptyMk, ds, ptyDs] = await Promise.all([
       api<{ gold_sale: number; gold_purchase: number; silver_sale: number; silver_purchase: number }>('/jewel/rates'),
-      api<{ group: string; sale_rate: number; purchase_rate: number }[]>('/jewel/groups'),
+      api<GR[]>('/jewel/group-rates?kind=MK&party=0'),
+      partyId ? api<GR[]>(`/jewel/group-rates?kind=MK&party=${partyId}`) : Promise.resolve([] as GR[]),
+      api<GR[]>('/jewel/group-rates?kind=DS&party=0'),
+      partyId ? api<GR[]>(`/jewel/group-rates?kind=DS&party=${partyId}`) : Promise.resolve([] as GR[]),
     ]);
+    // Making Charg/Polish->Party (and Diamond/Stone Rates->Party) win over ->General for that party.
+    const pick = (party: GR[], gen: GR[], grp: string) => {
+      const p = party.find((x) => x.group === grp), g = gen.find((x) => x.group === grp);
+      return { rate1: p?.rate1 || g?.rate1 || 0, rate2: p?.rate2 || g?.rate2 || 0 };
+    };
     let d: Record<string, string> = {};
     try { d = JSON.parse((item as { details?: string }).details || '{}'); } catch { /* no details */ }
     const base: JwLine = { ...blankJw(item, purchase), ...(init ?? {}) } as JwLine;
@@ -303,8 +312,12 @@ async function withCurrentRates(item: Item, purchase: boolean, init?: Partial<Jw
       const cur = purchase ? curPur : curSale;
       if (cur > 0) out.rate = cur;
     }
-    const g = groups.find((x) => x.group === (String(d.group || '').trim().toUpperCase() || '-BLANK-'));
-    if (g) {
+    const grp = String(d.group || '').trim().toUpperCase() || '-BLANK-';
+    const mk = pick(ptyMk, general, grp);
+    const g = { sale_rate: mk.rate1, purchase_rate: mk.rate2 };
+    const st = pick(ptyDs, ds, grp).rate2;
+    if (purchase && !Number(base.stoneRate) && st > 0) out.stoneRate = st;   // sale side's stone rate per Crt
+    {
       if (purchase) {
         if (!Number(base.making) && g.purchase_rate > 0) { out.making = g.purchase_rate; out.makingUnit = 'GM'; }
         if (!Number(base.sMaking) && g.sale_rate > 0) { out.sMaking = g.sale_rate; out.sMakingUnit = 'GM'; }
@@ -316,9 +329,9 @@ async function withCurrentRates(item: Item, purchase: boolean, init?: Partial<Jw
   }
 }
 
-export async function jewelDetail(item: Item, purchase: boolean, init?: JwLine, fresh = false): Promise<JwLine | null> {
+export async function jewelDetail(item: Item, purchase: boolean, init?: JwLine, fresh = false, partyId = 0): Promise<JwLine | null> {
   if (!fresh) return jewelDetailBox(item, purchase, init, Number(item.sale_rate ?? 0));
-  const cur = await withCurrentRates(item, purchase, init);
+  const cur = await withCurrentRates(item, purchase, init, partyId);
   return jewelDetailBox(item, purchase, cur.init as JwLine | undefined, cur.saleRate);
 }
 

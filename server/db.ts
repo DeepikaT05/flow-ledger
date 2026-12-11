@@ -629,6 +629,18 @@ function seedSystem() {
       sysDb.prepare('UPDATE roles SET perms=? WHERE id=?').run(JSON.stringify([...perms]), r.id);
     }
   });
+  // Gold Rates & Makings now has MARG's five items (Making Charg/Polish->General/Party, Diamond/Stone Rates->General/Party).
+  once('jewel-gold-rates-menu-5', () => {
+    const from = leavesForAction('item.prices').map((l) => l.key);
+    const add = ['jewel.goldrates', 'jewel.making', 'jewel.makingparty', 'jewel.dstone', 'jewel.dstoneparty'].flatMap((a) => leavesForAction(a).map((l) => l.key));
+    if (!from.length || !add.length) return;
+    for (const r of sysDb.prepare('SELECT id, perms FROM roles WHERE is_super=0').all() as { id: number; perms: string }[]) {
+      const perms = new Set(JSON.parse(r.perms) as string[]);
+      if (!from.some((k) => perms.has(k))) continue;
+      add.forEach((k) => perms.add(k));
+      sysDb.prepare('UPDATE roles SET perms=? WHERE id=?').run(JSON.stringify([...perms]), r.id);
+    }
+  });
   // Users created before roles existed: NK becomes SuperAdmin, everyone else Admin.
   sysDb.prepare("UPDATE users SET role_id=? WHERE role_id IS NULL AND name='NK'").run(roleId('SUPERADMIN'));
   sysDb.prepare('UPDATE users SET role_id=? WHERE role_id IS NULL').run(roleId('ADMIN'));

@@ -233,7 +233,10 @@ export const MENU: MenuItem[] = [
           {
             label: 'Gold Rates & Makings', hot: 'G', jewel: true, children: [
               { label: "Today's Gold Rates", hot: 'T', action: 'jewel.goldrates' },
-              { label: 'Making Charges->General', hot: 'M', action: 'jewel.making' },
+              { label: 'Making Charg/Polish->General', hot: 'M', action: 'jewel.making' },
+              { label: 'Making Charg/Polish->Party', hot: 'P', action: 'jewel.makingparty' },
+              { label: 'Diamond/Stone Rates->General', hot: 'D', action: 'jewel.dstone' },
+              { label: 'Diamond/Stone Rates->Party', hot: 'S', action: 'jewel.dstoneparty' },
             ],
           },
           {
