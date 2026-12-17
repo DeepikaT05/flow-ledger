@@ -349,7 +349,7 @@ async function billHtml(id: number) {
                 <td style="text-align:right">${l.gst_rate ? (l.gst_rate / 2).toFixed(2) : '0.00'}</td>
                 <td style="text-align:right;font-weight:bold">${Number(l.amount).toFixed(2)}</td>
               </tr>`).join('')}
-            ${Array.from({ length: Math.max(0, 12 - b.lines.length) }, () => `
+            ${Array.from({ length: Math.max(0, 6 - b.lines.length) }, () => `
               <tr class="blank-row">
                 <td>&nbsp;</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
               </tr>`).join('')}`}

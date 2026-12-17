@@ -1015,14 +1015,14 @@ table.marg-grid tr.sel td input::placeholder { color: rgba(255, 255, 255, .78); 
 }
 
 .inv-page {
-  width: 140mm;
+  width: 200mm;
   max-width: 100%;
   margin: 0 auto;
   background: #fff;
   color: #000;
   font-family: Arial, Helvetica, sans-serif;
-  font-size: 8.5px;
-  line-height: 1.2;
+  font-size: 9.5px;
+  line-height: 1.25;
   border: 1.5px solid #000;
   box-sizing: border-box;
   -webkit-print-color-adjust: exact;
@@ -1377,32 +1377,32 @@ table.marg-grid tr.sel td input::placeholder { color: rgba(255, 255, 255, .78); 
 .agro-btm .agro-rec { width: 30%; text-align: center; font-family: "Times New Roman", Georgia, serif; font-weight: 700; font-size: 10px; }
 .agro-btm .agro-auth { width: 28%; text-align: center; font-family: "Times New Roman", Georgia, serif; font-weight: 700; font-size: 8.5px; }
 .inv-footer-note {
-  width: 140mm;
+  width: 200mm;
   max-width: 100%;
   margin: 3px auto 0;
   text-align: center;
   font-style: italic;
-  font-size: 8px;
+  font-size: 8.5px;
   color: #333;
 }
 
 /* ==========================================================================
-   PRINT STYLESHEET (A5 PORTRAIT 148mm x 210mm)
+   PRINT STYLESHEET (HALF A4 / A5 LANDSCAPE 210mm x 148mm)
    ========================================================================== */
 @page {
-  size: A5 portrait;
-  margin: 3mm 4mm;
+  size: 210mm 148mm;
+  margin: 3mm 5mm;
 }
 
 @media print {
   html, body {
-    width: 148mm !important;
-    height: 210mm !important;
+    width: 210mm !important;
+    height: auto !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #fff !important;
     color: #000 !important;
-    overflow: hidden !important;
+    overflow: visible !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
@@ -1431,10 +1431,9 @@ table.marg-grid tr.sel td input::placeholder { color: rgba(255, 255, 255, .78); 
   }
 
   .print-sheet {
-    width: 140mm !important;
-    max-width: 140mm !important;
-    height: 202mm !important;
-    max-height: 202mm !important;
+    width: 200mm !important;
+    max-width: 200mm !important;
+    height: auto !important;
     margin: 0 auto !important;
     padding: 0 !important;
     box-sizing: border-box !important;
@@ -1445,7 +1444,7 @@ table.marg-grid tr.sel td input::placeholder { color: rgba(255, 255, 255, .78); 
     display: flex !important;
     flex-direction: column !important;
     justify-content: flex-start !important;
-    overflow: hidden !important;
+    overflow: visible !important;
   }
 
   .print-sheet:last-child {
@@ -1454,8 +1453,8 @@ table.marg-grid tr.sel td input::placeholder { color: rgba(255, 255, 255, .78); 
   }
 
   .print-sheet .inv-page {
-    width: 140mm !important;
-    max-width: 140mm !important;
+    width: 200mm !important;
+    max-width: 200mm !important;
     box-sizing: border-box !important;
     border: 1.5px solid #000 !important;
     margin: 0 auto !important;
@@ -1464,8 +1463,8 @@ table.marg-grid tr.sel td input::placeholder { color: rgba(255, 255, 255, .78); 
   }
 
   .print-sheet .inv-footer-note {
-    width: 140mm !important;
-    max-width: 140mm !important;
+    width: 200mm !important;
+    max-width: 200mm !important;
     margin: 2px auto 0 !important;
     page-break-inside: avoid !important;
     break-inside: avoid !important;

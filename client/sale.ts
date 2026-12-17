@@ -895,6 +895,10 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   async function save() {
     if (!party) { toast('Select party first', true); partyStep(); return; }
     if (!totals().live.length) { toast('Enter at least one product', true); focusCell(0, 'name'); return; }
+    if ((type === 'COUNTER_SALE' || party.group_name === 'Cash-in-hand') && totals().net > 0.005 && pendingAmt() > 0.005) {
+      toast(`Full payment (${f2(totals().net)}) is required for Cash bill`, true);
+      return;
+    }
     const onCredit = pendingAmt() > 0.005;
     if ((type === 'SALE' || type === 'SALE_CHALLAN') && onCredit && party.approval_status && party.approval_status !== 'Active') {
       const reason = party.approval_remarks ? ` (${party.approval_remarks})` : '';
@@ -1065,11 +1069,21 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       });
 
       const applyAndClose = () => {
-        cdPct = cdByAmt ? 0 : tempCdPct;
-        cdAmt = (!cdByAmt && tempCdPct > 0) ? r2(curTotals.taxable * (tempCdPct / 100)) : tempCdAmt;
-        freight = tempFreight;
-        otherCharges = tempOther;
-        manualRoundOff = autoRound ? null : tempRound;
+        const rawPct = Math.max(0, Number(cdPctInp.value) || 0);
+        const rawAmt = Math.max(0, Number(cdAmtInp.value) || 0);
+        if (cdByAmt) {
+          cdPct = 0;
+          cdAmt = rawAmt;
+        } else if (rawPct > 0) {
+          cdPct = rawPct;
+          cdAmt = r2(curTotals.taxable * (rawPct / 100));
+        } else {
+          cdPct = 0;
+          cdAmt = rawAmt;
+        }
+        freight = Math.max(0, Number(frInp.value) || 0);
+        otherCharges = Math.max(0, Number(otInp.value) || 0);
+        manualRoundOff = autoRound ? null : (Number(rdInp.value) || 0);
         // Keep what the user entered as received; only cap it if the bill got smaller.
         if (payments.length === 1 && payments[0].amount > totals().net) {
           payments[0].amount = Math.max(0, totals().net);
@@ -1136,6 +1150,24 @@ export async function saleEntry(type = 'SALE', billId?: number) {
 
       let done = false;
       const finish = (v: 'saved' | 'back') => { if (done) return; done = true; p.close(); resolve(v); };
+      const isCashOnly = type === 'COUNTER_SALE' || party?.group_name === 'Cash-in-hand';
+      const canSavePayment = () => {
+        if (!isCashOnly || net <= 0.005) return true;
+        const rec = r2(payments.reduce((s, x) => s + x.amount, 0));
+        if (rec <= 0.005) {
+          toast('Enter payment amount for Cash bill', true);
+          const inp = box.querySelector('.amt-in') as HTMLInputElement | null;
+          inp?.focus(); inp?.select();
+          return false;
+        }
+        if (rec < net - 0.005) {
+          toast(`Full payment (${f2(net)}) is required for Cash bill`, true);
+          const inp = box.querySelector('.amt-in') as HTMLInputElement | null;
+          inp?.focus(); inp?.select();
+          return false;
+        }
+        return true;
+      };
 
       const commit = () => {
         const el = box.querySelector('.amt-in') as HTMLInputElement | null;
@@ -1183,7 +1215,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         if (saveBtn) {
           saveBtn.onclick = () => {
             commit();
-            finish('saved');
+            if (canSavePayment()) finish('saved');
           };
         }
 
@@ -1197,7 +1229,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
               const rec = r2(payments.reduce((s, x) => s + x.amount, 0));
               if (rec >= net || r2(net - rec) <= 0.001 || sel >= modes.length - 1) {
                 // Fully received, or last mode reached → save; any balance stays as credit.
-                finish('saved');
+                if (canSavePayment()) finish('saved');
               } else {
                 sel++;
                 draw();
@@ -1222,7 +1254,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
               e.preventDefault();
               e.stopPropagation();
               commit();
-              finish('saved');
+              if (canSavePayment()) finish('saved');
             }
           };
           setTimeout(() => {
@@ -1237,14 +1269,14 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         const target = e.target as HTMLElement;
         if (target.textContent?.includes('Save')) {
           commit();
-          finish('saved');
+          if (canSavePayment()) finish('saved');
         }
       });
 
       p.onKey = (_e, k) => {
         if (k === 'End' || k === 'F10' || k === 'Ctrl+W') {
           commit();
-          finish('saved');
+          if (canSavePayment()) finish('saved');
           return true;
         }
         if (k === 'Escape') { finish('back'); return true; }
@@ -1254,7 +1286,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
           commit();
           const rec = r2(payments.reduce((s, x) => s + x.amount, 0));
           if (rec >= net || r2(net - rec) <= 0.001 || sel >= modes.length - 1) {
-            finish('saved');
+            if (canSavePayment()) finish('saved');
           } else {
             sel++;
             draw();
