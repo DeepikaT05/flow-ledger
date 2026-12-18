@@ -1387,11 +1387,11 @@ table.marg-grid tr.sel td input::placeholder { color: rgba(255, 255, 255, .78); 
 }
 
 /* ==========================================================================
-   PRINT STYLESHEET (HALF A4 / A5 LANDSCAPE 210mm x 148mm)
+   PRINT STYLESHEET (A4 PORTRAIT - TOP HALF 210mm x 148mm, 2 BILLS PER A4)
    ========================================================================== */
 @page {
-  size: 210mm 148mm;
-  margin: 3mm 5mm;
+  size: A4 portrait;
+  margin: 0;
 }
 
 @media print {
@@ -1431,11 +1431,11 @@ table.marg-grid tr.sel td input::placeholder { color: rgba(255, 255, 255, .78); 
   }
 
   .print-sheet {
-    width: 200mm !important;
-    max-width: 200mm !important;
+    width: 210mm !important;
+    max-width: 210mm !important;
     height: auto !important;
-    margin: 0 auto !important;
-    padding: 0 !important;
+    margin: 0 !important;
+    padding: 4mm 5mm !important;
     box-sizing: border-box !important;
     page-break-after: always !important;
     break-after: page !important;
