@@ -434,9 +434,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   let saleType = 'LOCAL';
   // SALE RETURN: Party No. / Dt (the customer's slip) and the BILL DETAILS answers.
   const isRet = type === 'SALE_RETURN';
-  // Sale return and purchase challan carry the party's own slip: Entry No / Party No / Dt.
-  // A jewellery PURCHASE is headed like MARG's: Entry No / Party No / Dt (the supplier's bill).
-  const refEntry = isRet || type === 'PURCHASE_CHALLAN' || (jewel && type === 'PURCHASE');
+  // SALE RETURN, PURCHASE, and PURCHASE CHALLAN carry the party's own bill/slip number: Entry No / Party No / Dt.
+  const refEntry = isRet || type === 'PURCHASE_CHALLAN' || type === 'PURCHASE';
   /** JEWELLERY: the party's metal account from PARTY HISTORY (pure weight; + = with the party). */
   let metalBal = { gold: 0, silver: 0 };
   let retInfo: ReturnInfo | null = null;
@@ -455,8 +454,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       <label>Name</label><input class="val" data-f="name" readonly>
       <label>Date</label><input class="val date" data-f="date" size="10" maxlength="10" autocomplete="off">
       ${refEntry
-        ? `<label>Entry No.</label><div><input class="val" data-f="no" size="10"> <span style="color:var(--marg-lbl)">Party No:</span> <input class="val" data-f="pno" size="10" autocomplete="off">
-            <span style="color:var(--marg-lbl)">Dt:</span> <input class="val" data-f="pdt" size="10"> <span style="color:var(--marg-lbl)">M.R.:</span> <input class="val" data-f="mr" readonly size="8"></div>`
+        ? `<label>Entry No.</label><div style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;"><input class="val" data-f="no" size="9"> <span style="color:var(--marg-lbl);white-space:nowrap;">Party No:</span> <input class="val" data-f="pno" size="13" placeholder="Bill / Ref No." autocomplete="off" style="text-transform:uppercase;min-width:110px;">
+            <span style="color:var(--marg-lbl);white-space:nowrap;">Dt:</span> <input class="val date" data-f="pdt" size="10" maxlength="10" autocomplete="off"> <span style="color:var(--marg-lbl);white-space:nowrap;">M.R.:</span> <input class="val" data-f="mr" readonly size="7"></div>`
         : '<label>Bill No.</label><div><input class="val" data-f="no" size="10"> <span style="color:var(--marg-lbl)">M.R.:</span> <input class="val" data-f="mr" readonly size="10"></div>'}
       <label>Type</label><div style="display:flex;gap:6px;align-items:center;"><input class="val" data-f="type" readonly style="flex:1;min-width:75px;">${!isPurchase(type) ? `<select class="val" data-f="rateType" title="Party Selling Rate (A/B)" style="width:92px;font-weight:700;"><option value="">Default</option><option value="A">Rate A</option><option value="B">Rate B</option></select>` : ''}</div>
     </div>
@@ -874,7 +873,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       type, no: noI.value, date: iso(dateI.value), party_id: party?.id, mode: pendingAmt() > 0.005 ? 'CREDIT' : 'CASH',
       mr_id: mr?.id, sale_type: saleType, walkin_name: walkin.name, walkin_gstin: walkin.gstin,
       walkin_mobile: walkin.mobile, walkin_address: walkin.address,
-      ref_no: pnoI?.value.trim() ?? '', ref_date: pdtI?.value ? iso(pdtI.value) : '', reason: retInfo?.reason ?? '',
+      ref_no: pnoI?.value.trim().toUpperCase() ?? '', ref_date: pdtI?.value ? iso(pdtI.value) : '', reason: retInfo?.reason ?? '',
       against_bill_id: retInfo?.bill?.id ?? null, calc_type: retInfo?.calc ?? '',
       payments: payments.map((p) => ({ ledger_id: p.ledger_id, amount: p.amount, remark: p.remark, detail: p.detail })),
       cd_pct: t.cdPct,
@@ -1346,7 +1345,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     walkin = { name: '', gstin: '', mobile: '', address: '' };
     retInfo = null;
     if (pnoI) pnoI.value = '';
-    if (pdtI) pdtI.value = '';
+    if (pdtI) pdtI.value = dmy(today());
     editing = undefined;
     dirty = false;
     nameI.value = '';
@@ -1543,7 +1542,11 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     // header fields
     if (t === dateI && k === 'Enter') { dirty = true; party ? noI.focus() : partyStep(); return true; }
     if (t === nameI && (k === 'Enter' || k.length === 1)) { partyStep(); return true; }
-    if (t === noI && k === 'Enter') { renderRows(); focusCell(0, 'name'); return true; }
+    if (t === noI && k === 'Enter') {
+      if (refEntry && pnoI) { if (pdtI && !pdtI.value) pdtI.value = dmy(today()); pnoI.focus(); pnoI.select(); }
+      else { renderRows(); focusCell(0, 'name'); }
+      return true;
+    }
     if (refEntry && t === pnoI) {
       // MARG jewellery purchase: the supplier's bill no. (Party No) is required.
       if (k === 'Enter' && jewel && type === 'PURCHASE' && !pnoI.value.trim()) { toast('Party No: Blank Not Allowed', true); return true; }
@@ -1694,6 +1697,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     focusCell(0, 'name');
   } else {
     dateI.value = dmy(today());
+    if (pdtI) pdtI.value = dmy(today());
     noI.value = (await api<{ no: string }>(`/bills/next-no?type=${type}`)).no;
     renderRows();
     dateI.focus();

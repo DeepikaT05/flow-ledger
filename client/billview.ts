@@ -85,7 +85,7 @@ export async function billAlteration(list: BillRef[], index: number, onChange?: 
         <div class="marg-head">
           <label>Name</label><div class="v">${esc((b.walkin_name || b.party).toUpperCase())}</div>
           <label>Date</label><div class="v">${dmy(b.date)}</div>
-          <label>Bill No.</label><div class="v">${esc(b.no)} <span class="mr">M.R.: </span></div>
+          <label>${b.type === 'PURCHASE' || b.type === 'PURCHASE_CHALLAN' || b.type === 'SALE_RETURN' ? 'Entry No.' : 'Bill No.'}</label><div class="v">${esc(b.no)}${b.ref_no ? ` <span class="mr">Party No: <b>${esc(b.ref_no)}</b>${b.ref_date ? ` &nbsp;Dt: <b>${dmy(b.ref_date)}</b>` : ''}</span>` : ' <span class="mr">M.R.: </span>'}</div>
           <label>Type</label><div class="v">${esc(b.sale_type ?? 'LOCAL')}</div>
         </div>
         <div class="marg-rows"><table class="marg-grid"><thead><tr>
