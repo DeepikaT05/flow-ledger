@@ -1237,6 +1237,7 @@ export const MENU: MenuItem[] = [
   {
     label: 'Stocks', hot: 'S', children: [
       { label: 'Current Stock', hot: 'C', action: 'report.stock' },
+      { label: 'Edit Stock', hot: 'i', action: 'stock.edit' },
       { label: 'Stock Analysis', hot: 'A', bold: true, action: 'report.itemsale' },
       '-',
       { label: 'Filtered Stock', hot: 'F', action: 'report.filtered_stock' },

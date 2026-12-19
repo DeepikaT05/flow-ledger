@@ -282,6 +282,29 @@ function ensureLedgerConstraints(d: DatabaseSync) {
       remarks TEXT NOT NULL DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS ix_lah_ledger ON ledger_approval_history(ledger_id, id);
+    CREATE TABLE IF NOT EXISTS stock_adjustments (
+      id INTEGER PRIMARY KEY,
+      item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      item_name TEXT NOT NULL DEFAULT '',
+      item_code TEXT NOT NULL DEFAULT '',
+      old_stock REAL NOT NULL DEFAULT 0,
+      adj_qty REAL NOT NULL,
+      adj_type TEXT NOT NULL CHECK (adj_type IN ('Increase','Decrease')),
+      requested_final_stock REAL NOT NULL DEFAULT 0,
+      applied_before_stock REAL,
+      applied_final_stock REAL,
+      remarks TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending','Approved','Rejected')),
+      requested_by_id INTEGER,
+      requested_by_name TEXT NOT NULL DEFAULT '',
+      requested_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      action_by_id INTEGER,
+      action_by_name TEXT NOT NULL DEFAULT '',
+      action_at TEXT,
+      action_remarks TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS ix_sa_status ON stock_adjustments(status, id DESC);
+    CREATE INDEX IF NOT EXISTS ix_sa_item ON stock_adjustments(item_id, id DESC);
     UPDATE ledgers SET approval_status='Active' WHERE approval_status IS NULL OR approval_status='';
     CREATE UNIQUE INDEX IF NOT EXISTS ux_ledgers_company_code ON ledgers(company_id, ledger_code) WHERE company_id IS NOT NULL AND ledger_code IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS ux_ledgers_unique_code ON ledgers(unique_ledger_code) WHERE unique_ledger_code IS NOT NULL;
@@ -633,6 +656,18 @@ function seedSystem() {
   once('jewel-gold-rates-menu-5', () => {
     const from = leavesForAction('item.prices').map((l) => l.key);
     const add = ['jewel.goldrates', 'jewel.making', 'jewel.makingparty', 'jewel.dstone', 'jewel.dstoneparty'].flatMap((a) => leavesForAction(a).map((l) => l.key));
+    if (!from.length || !add.length) return;
+    for (const r of sysDb.prepare('SELECT id, perms FROM roles WHERE is_super=0').all() as { id: number; perms: string }[]) {
+      const perms = new Set(JSON.parse(r.perms) as string[]);
+      if (!from.some((k) => perms.has(k))) continue;
+      add.forEach((k) => perms.add(k));
+      sysDb.prepare('UPDATE roles SET perms=? WHERE id=?').run(JSON.stringify([...perms]), r.id);
+    }
+  });
+  // Edit Stock submenu under Stocks: every role that may view Current Stock or manage items gets it.
+  once('stock-edit-menu', () => {
+    const from = [...leavesForAction('report.stock'), ...leavesForAction('item.list')].map((l) => l.key);
+    const add = leavesForAction('stock.edit').map((l) => l.key);
     if (!from.length || !add.length) return;
     for (const r of sysDb.prepare('SELECT id, perms FROM roles WHERE is_super=0').all() as { id: number; perms: string }[]) {
       const perms = new Set(JSON.parse(r.perms) as string[]);

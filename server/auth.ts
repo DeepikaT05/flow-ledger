@@ -174,6 +174,7 @@ function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { d
     if (m === 'POST' || m === 'PUT') return { need: [['masters.ledger']] };
     if (m === 'DELETE') return { need: [['masters.ledger'], ['feature.delete']] };
   }
+  if (/^\/stock-adjustments/.test(p)) return { need: [['masters.item', 'reports.stock']] };
   if (/^\/items/.test(p)) {
     if (/\/(stock-)?register$/.test(p)) return { need: [['reports.stock', 'masters.item']] };
     // Scanning a product's code while billing links it to the item.

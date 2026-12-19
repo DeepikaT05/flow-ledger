@@ -20,7 +20,7 @@ interface User {
   shared_ledger_company_ids?: number[];
 }
 interface Role { id: number; name: string; is_super: number; perms: string[]; users: number }
-type Tab = 'companies' | 'users' | 'roles' | 'approvals';
+type Tab = 'companies' | 'users' | 'roles' | 'approvals' | 'stockAdjust';
 
 // ---------------------------------------------------------------- storage
 const store = {
@@ -33,7 +33,7 @@ const store = {
 const SERVER = '';
 store.del('margAdmin.server');   // the old login-screen setting
 let me: Me | null = (() => { try { return JSON.parse(store.get('margAdmin.me') ?? 'null') as Me | null; } catch { return null; } })();
-let tab: Tab = (['companies', 'users', 'roles', 'approvals'] as Tab[]).find((t) => t === store.get('margAdmin.tab')) ?? 'companies';
+let tab: Tab = (['companies', 'users', 'roles', 'approvals', 'stockAdjust'] as Tab[]).find((t) => t === store.get('margAdmin.tab')) ?? 'companies';
 
 // Roles & Permissions editor state (survives a re-render of the page).
 let roleSel: number | undefined;
@@ -269,6 +269,7 @@ function shellView() {
   const tabs: [Tab, string, string][] = [
     ['companies', 'Companies', ICON.building],
     ['approvals', 'Ledger Approvals', ICON.check],
+    ['stockAdjust', 'Stock Adjustment Approval', ICON.check],
     ['users', 'Users', ICON.users],
     ['roles', 'Roles & Permissions', ICON.shield],
   ];
@@ -302,7 +303,7 @@ function shellView() {
       }, svg(icon), h('span', {}, label)))),
     content);
 
-  const view = tab === 'companies' ? companiesView : tab === 'approvals' ? approvalsView : tab === 'users' ? usersView : rolesView;
+  const view = tab === 'companies' ? companiesView : tab === 'approvals' ? approvalsView : tab === 'stockAdjust' ? stockAdjustView : tab === 'users' ? usersView : rolesView;
   view(content).catch((e) => content.replaceChildren(h('div', { class: 'empty err' }, (e as Error).message)));
   return shell;
 }
@@ -628,6 +629,152 @@ async function approvalsView(root: HTMLElement) {
       csvBtn(() => downloadCsv('Ledger_Approvals.csv',
         ['Unique ID', 'Ledger Name', 'Account No', 'Company', 'Company Code', 'Phone', 'Opening', 'Dr/Cr', 'Credit Limit', 'Outstanding', 'Created By', 'Created At', 'Status', 'Remarks'],
         all.map((r) => [r.unique_ledger_code, r.name, r.account_no, r.company_name, r.company_code, r.phone, r.opening, r.opening_type, r.credit_limit, r.outstanding, r.created_by_name, r.created_at, r.approval_status, r.approval_remarks])))),
+    filterBar,
+    h('div', { class: 'toolbar' }, search),
+    listWrap,
+  );
+}
+
+// ---------------------------------------------------------------- stock adjustment approval
+interface AdminStockAdj {
+  id: number;
+  request_code: string;
+  company_id: number;
+  company_name: string;
+  company_code: string;
+  item_id: number;
+  item_name: string;
+  item_code: string;
+  unit?: string;
+  pack?: string;
+  old_stock: number;
+  adj_qty: number;
+  adj_type: 'Increase' | 'Decrease';
+  requested_final_stock: number;
+  current_stock: number;
+  applied_before_stock: number | null;
+  applied_final_stock: number | null;
+  remarks: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  requested_by_name: string;
+  requested_at: string;
+  action_by_name: string;
+  action_at: string | null;
+  action_remarks: string;
+}
+
+let stockAdjFilter = 'Pending';
+
+async function stockAdjustView(root: HTMLElement) {
+  root.replaceChildren(pageHead('Stock Adjustment Approval', 'Review, approve, or reject stock modification requests submitted by users across all companies.'), loading());
+  const all = await api<AdminStockAdj[]>('/admin/stock-adjustments?status=ALL');
+
+  const STATUSES = ['ALL', 'Pending', 'Approved', 'Rejected'] as const;
+  const qtyFmt = (n: number | null | undefined) => (n == null ? '—' : String(Math.round(Number(n) * 1000) / 1000));
+  const signedFmt = (n: number) => (n > 0 ? `+${qtyFmt(n)}` : qtyFmt(n));
+  const badgeStyle = (st: string) => {
+    if (st === 'Approved') return 'background:#dcfce7;color:#166534;border:1px solid #86efac;';
+    if (st === 'Rejected') return 'background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;';
+    return 'background:#fef9c3;color:#854d0e;border:1px solid #fde047;';
+  };
+
+  const search = h('input', { type: 'search', class: 'search', placeholder: 'Search request ID, product name, SKU, company, requested by, remarks...' }) as HTMLInputElement;
+  const listWrap = h('div', { class: 'cards', style: 'grid-template-columns:1fr;' });
+
+  const act = async (r: AdminStockAdj, action: 'approve' | 'reject') => {
+    if (action === 'reject') {
+      await formModal(
+        `Reject Stock Request — ${r.request_code}`,
+        [{ name: 'remarks', label: 'Rejection Reason', required: true, placeholder: 'Enter clear rejection reason (visible to requesting user)...' }],
+        'Reject Request',
+        async (v) => {
+          await api(`/admin/stock-adjustments/${r.company_id}/${r.id}`, 'POST', { action: 'reject', remarks: v.remarks });
+          toast(`Request ${r.request_code} rejected — stock unchanged`);
+          render();
+        },
+      );
+      return;
+    }
+    const projected = Math.round((Number(r.current_stock) + Number(r.adj_qty)) * 1000) / 1000;
+    const msg = `Apply ${signedFmt(r.adj_qty)} ${r.unit || 'PCS'} to "${r.item_name}" (${r.company_name})?\nLive Stock: ${qtyFmt(r.current_stock)} → New Stock: ${qtyFmt(projected)}`;
+    const ok = await confirmModal(`Approve ${r.request_code}`, msg, 'Approve & Update Stock', false);
+    if (!ok) return;
+    try {
+      const res = await api<{ applied_final_stock: number }>(`/admin/stock-adjustments/${r.company_id}/${r.id}`, 'POST', { action: 'approve', remarks: '' });
+      toast(`Approved ${r.request_code} — stock updated to ${qtyFmt(res.applied_final_stock)}`);
+      render();
+    } catch (e) { fail(e); }
+  };
+
+  const countOf = (st: string) => (st === 'ALL' ? all.length : all.filter((x) => x.status === st).length);
+  const filterBar = h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px;' },
+    STATUSES.map((st) => h('button', {
+      type: 'button',
+      class: `btn small${stockAdjFilter === st ? ' primary' : ''}`,
+      onclick: () => { stockAdjFilter = st; draw(); },
+    }, `${st} (${countOf(st)})`)),
+  );
+
+  const draw = () => {
+    [...filterBar.children].forEach((b, idx) => {
+      const st = STATUSES[idx];
+      b.className = `btn small${stockAdjFilter === st ? ' primary' : ''}`;
+    });
+    const q = search.value.trim().toLowerCase();
+    const rows = all.filter((r) => {
+      if (stockAdjFilter !== 'ALL' && r.status !== stockAdjFilter) return false;
+      if (!q) return true;
+      return `${r.request_code} ${r.item_name} ${r.item_code} ${r.company_name} ${r.company_code} ${r.requested_by_name} ${r.remarks} ${r.action_remarks}`
+        .toLowerCase().includes(q);
+    });
+
+    if (!rows.length) {
+      listWrap.replaceChildren(h('div', { class: 'empty' }, 'No stock adjustment requests match this filter.'));
+      return;
+    }
+
+    listWrap.replaceChildren(...rows.map((r) => {
+      const liveFinal = Math.round((Number(r.current_stock) + Number(r.adj_qty)) * 1000) / 1000;
+      return h('article', { class: 'card' },
+        h('div', { class: 'card-top', style: 'flex-wrap:wrap;gap:8px;' },
+          h('div', {},
+            h('h3', {}, `${r.item_name}${r.pack ? ` (${r.pack})` : ''}`),
+            h('small', { class: 'muted' }, `${r.company_name} (Code: ${r.company_code}) · SKU/Code: ${r.item_code || '—'}`)),
+          h('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;' },
+            h('span', { class: 'badge' }, r.request_code),
+            h('span', { class: 'badge', style: r.adj_type === 'Increase' ? 'background:#dcfce7;color:#166534;border:1px solid #86efac;' : 'background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;' }, `${r.adj_type} ${signedFmt(r.adj_qty)}`),
+            h('span', { class: 'badge', style: badgeStyle(r.status) }, r.status))),
+        h('dl', { class: 'meta', style: 'grid-template-columns:repeat(auto-fit,minmax(170px,1fr));' },
+          [h('dt', {}, 'Request ID'), h('dd', {}, r.request_code)],
+          [h('dt', {}, 'Product Code / SKU'), h('dd', {}, r.item_code || '—')],
+          [h('dt', {}, 'Current Available Stock'), h('dd', {}, `${qtyFmt(r.current_stock)} ${r.unit || ''}`)],
+          [h('dt', {}, 'Adjustment Type'), h('dd', {}, r.adj_type)],
+          [h('dt', {}, 'Adjustment Quantity'), h('dd', { style: `font-weight:700;color:${r.adj_qty >= 0 ? '#166534' : '#991b1b'};` }, signedFmt(r.adj_qty))],
+          [h('dt', {}, 'Proposed Final Stock'), h('dd', {}, `${qtyFmt(r.requested_final_stock)}${r.status === 'Pending' && liveFinal !== r.requested_final_stock ? ` (Live: ${qtyFmt(liveFinal)})` : ''}`)],
+          [h('dt', {}, 'Stock at Request'), h('dd', {}, qtyFmt(r.old_stock))],
+          ...(r.status === 'Approved' ? [[h('dt', {}, 'Applied Final Stock'), h('dd', { style: 'font-weight:700;' }, `${qtyFmt(r.applied_before_stock)} → ${qtyFmt(r.applied_final_stock)}`)]] : []),
+          [h('dt', {}, 'Requested By'), h('dd', {}, r.requested_by_name || '—')],
+          [h('dt', {}, 'Request Date & Time'), h('dd', {}, r.requested_at || '—')],
+          [h('dt', {}, 'Remarks / Reason'), h('dd', {}, r.remarks || '—')],
+          ...(r.action_by_name ? [[h('dt', {}, r.status === 'Rejected' ? 'Rejected By / Reason' : 'Approved By'), h('dd', {}, `${r.action_by_name}${r.action_at ? ` · ${r.action_at}` : ''}${r.action_remarks ? ` — ${r.action_remarks}` : ''}`)]] : []),
+        ),
+        r.status === 'Pending'
+          ? h('div', { class: 'card-actions', style: 'flex-wrap:wrap;' },
+              h('button', { class: 'btn small primary', type: 'button', onclick: () => act(r, 'approve') }, 'Approve'),
+              h('button', { class: 'btn small danger-ghost', type: 'button', onclick: () => act(r, 'reject') }, 'Reject'))
+          : null,
+      );
+    }));
+  };
+
+  search.addEventListener('input', draw);
+  draw();
+  const pendingCount = countOf('Pending');
+  root.replaceChildren(
+    pageHead('Stock Adjustment Approval', `${pendingCount} pending approval · ${all.length} total stock adjustment requests across all companies.`,
+      csvBtn(() => downloadCsv('Stock_Adjustment_Approvals.csv',
+        ['Request ID', 'Company', 'Company Code', 'Product', 'Code/SKU', 'Current Stock', 'Old Stock', 'Type', 'Adjustment Qty', 'Proposed Final', 'Applied Final', 'Requested By', 'Requested At', 'Remarks', 'Status', 'Action By', 'Action At', 'Action Remarks'],
+        all.map((r) => [r.request_code, r.company_name, r.company_code, r.item_name, r.item_code, qtyFmt(r.current_stock), qtyFmt(r.old_stock), r.adj_type, signedFmt(r.adj_qty), qtyFmt(r.requested_final_stock), qtyFmt(r.applied_final_stock), r.requested_by_name, r.requested_at, r.remarks, r.status, r.action_by_name, r.action_at || '', r.action_remarks])))),
     filterBar,
     h('div', { class: 'toolbar' }, search),
     listWrap,

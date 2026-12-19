@@ -2140,6 +2140,224 @@ app.post('/api/admin/ledger-approvals/:companyId/:id', h((req) => {
   }
 }));
 
+// ---------------------------------------------------------------- stock adjustments (Edit Stock + SuperAdmin approval)
+function ensureStockAdjTable(d: typeof db) {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS stock_adjustments (
+      id INTEGER PRIMARY KEY,
+      item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      item_name TEXT NOT NULL DEFAULT '',
+      item_code TEXT NOT NULL DEFAULT '',
+      old_stock REAL NOT NULL DEFAULT 0,
+      adj_qty REAL NOT NULL,
+      adj_type TEXT NOT NULL CHECK (adj_type IN ('Increase','Decrease')),
+      requested_final_stock REAL NOT NULL DEFAULT 0,
+      applied_before_stock REAL,
+      applied_final_stock REAL,
+      remarks TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'Pending' CHECK (status IN ('Pending','Approved','Rejected')),
+      requested_by_id INTEGER,
+      requested_by_name TEXT NOT NULL DEFAULT '',
+      requested_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+      action_by_id INTEGER,
+      action_by_name TEXT NOT NULL DEFAULT '',
+      action_at TEXT,
+      action_remarks TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS ix_sa_status ON stock_adjustments(status, id DESC);
+    CREATE INDEX IF NOT EXISTS ix_sa_item ON stock_adjustments(item_id, id DESC);
+  `);
+}
+
+function itemLiveStockOn(d: typeof db, itemId: number): { id: number; name: string; unit: string; pack: string; details: string; opening_stock: number; stock: number } | undefined {
+  return d.prepare(`
+    SELECT i.id, i.name, i.unit, i.pack, i.details, i.opening_stock,
+      i.opening_stock
+      + COALESCE((SELECT SUM(bi.qty+bi.free) FROM bill_items bi JOIN bills b ON b.id=bi.bill_id
+                  WHERE bi.item_id=i.id AND b.type IN (${IN_TYPES})),0)
+      - COALESCE((SELECT SUM(bi.qty+bi.free) FROM bill_items bi JOIN bills b ON b.id=bi.bill_id
+                  WHERE bi.item_id=i.id AND b.type IN (${OUT_TYPES})),0) AS stock
+    FROM items i WHERE i.id=?
+  `).get(itemId) as { id: number; name: string; unit: string; pack: string; details: string; opening_stock: number; stock: number } | undefined;
+}
+
+const SA_ORDER: Record<string, number> = { Pending: 0, Approved: 1, Rejected: 2 };
+
+app.get('/api/stock-adjustments', h((req) => {
+  ensureStockAdjTable(db);
+  const a = authOf(req);
+  const statusFilter = String(req.query.status || 'ALL');
+  const co = companyRow(a.companyId ?? 0);
+  const coCode = String(co?.company_code || a.companyId || '');
+  const canSeeAll = a.isSuper || String(a.role || '').toUpperCase() === 'ADMIN';
+  const rows = db.prepare(`
+    SELECT sa.*, i.unit, i.pack,
+      i.opening_stock
+      + COALESCE((SELECT SUM(bi.qty+bi.free) FROM bill_items bi JOIN bills b ON b.id=bi.bill_id
+                  WHERE bi.item_id=i.id AND b.type IN (${IN_TYPES})),0)
+      - COALESCE((SELECT SUM(bi.qty+bi.free) FROM bill_items bi JOIN bills b ON b.id=bi.bill_id
+                  WHERE bi.item_id=i.id AND b.type IN (${OUT_TYPES})),0) AS current_stock
+    FROM stock_adjustments sa
+    LEFT JOIN items i ON i.id=sa.item_id
+    ${canSeeAll ? '' : 'WHERE sa.requested_by_id=?'}
+    ORDER BY sa.id DESC
+  `).all(...(canSeeAll ? [] : [a.userId])) as Row[];
+  return rows
+    .filter((r) => statusFilter === 'ALL' || r.status === statusFilter)
+    .map((r) => ({
+      ...r,
+      request_code: `ADJ-${coCode}-${String(r.id).padStart(4, '0')}`,
+      old_stock: r3(num(r.old_stock)),
+      adj_qty: r3(num(r.adj_qty)),
+      requested_final_stock: r3(num(r.requested_final_stock)),
+      current_stock: r3(num(r.current_stock)),
+      applied_before_stock: r.applied_before_stock == null ? null : r3(num(r.applied_before_stock)),
+      applied_final_stock: r.applied_final_stock == null ? null : r3(num(r.applied_final_stock)),
+    }));
+}));
+
+app.post('/api/stock-adjustments', h((req) => {
+  ensureStockAdjTable(db);
+  const a = authOf(req);
+  const itemId = Number(req.body?.item_id);
+  if (!Number.isInteger(itemId) || itemId <= 0) throw new Error('Select a valid product');
+  const rawAdj = Number(req.body?.adj_qty);
+  if (!Number.isFinite(rawAdj)) throw new Error('Enter a valid adjustment quantity');
+  const adjQty = r3(rawAdj);
+  if (Math.abs(adjQty) < 0.0005) throw new Error('Adjustment quantity cannot be 0');
+  const remarks = String(req.body?.remarks ?? '').trim();
+  if (!remarks) throw new Error('Remarks / reason is required for stock adjustment');
+
+  const it = itemLiveStockOn(db, itemId);
+  if (!it) throw new Error('Product not found');
+  let det: Record<string, any> = {};
+  try { det = JSON.parse(String(it.details || '{}')); } catch { /* ignore */ }
+  const allowNegative = String(det.negative || '').toUpperCase() === 'YES';
+  const oldStock = r3(num(it.stock));
+  const requestedFinal = r3(oldStock + adjQty);
+  if (requestedFinal < -0.0005 && !allowNegative) {
+    throw new Error(`Cannot reduce stock below 0 (current stock: ${oldStock}, adjustment: ${adjQty})`);
+  }
+  const adjType = adjQty > 0 ? 'Increase' : 'Decrease';
+  const itemCode = String(det.code || det.barcode || '').trim();
+  const r = db.prepare(`
+    INSERT INTO stock_adjustments
+      (item_id, item_name, item_code, old_stock, adj_qty, adj_type, requested_final_stock, remarks, status, requested_by_id, requested_by_name)
+    VALUES (?,?,?,?,?,?,?,?,'Pending',?,?)
+  `).run(it.id, it.name, itemCode, oldStock, adjQty, adjType, requestedFinal, remarks, a.userId, a.name);
+  const co = companyRow(a.companyId ?? 0);
+  const coCode = String(co?.company_code || a.companyId || '');
+  const id = Number(r.lastInsertRowid);
+  return {
+    id,
+    request_code: `ADJ-${coCode}-${String(id).padStart(4, '0')}`,
+    status: 'Pending',
+    item_id: it.id,
+    item_name: it.name,
+    item_code: itemCode,
+    old_stock: oldStock,
+    adj_qty: adjQty,
+    adj_type: adjType,
+    requested_final_stock: requestedFinal,
+  };
+}));
+
+app.get('/api/admin/stock-adjustments', h((req) => {
+  const statusFilter = String(req.query.status || 'ALL');
+  const companies = sysDb.prepare('SELECT * FROM companies ORDER BY id').all() as unknown as import('./db.ts').CompanyRow[];
+  const out: any[] = [];
+  for (const co of companies) {
+    const d = companyDb(co);
+    ensureStockAdjTable(d);
+    const coCode = String(co.company_code ?? co.id);
+    const rows = d.prepare(`
+      SELECT sa.*, i.unit, i.pack,
+        i.opening_stock
+        + COALESCE((SELECT SUM(bi.qty+bi.free) FROM bill_items bi JOIN bills b ON b.id=bi.bill_id
+                    WHERE bi.item_id=i.id AND b.type IN (${IN_TYPES})),0)
+        - COALESCE((SELECT SUM(bi.qty+bi.free) FROM bill_items bi JOIN bills b ON b.id=bi.bill_id
+                    WHERE bi.item_id=i.id AND b.type IN (${OUT_TYPES})),0) AS current_stock
+      FROM stock_adjustments sa
+      LEFT JOIN items i ON i.id=sa.item_id
+      ORDER BY sa.id DESC
+    `).all() as Row[];
+    for (const r of rows) {
+      if (statusFilter !== 'ALL' && r.status !== statusFilter) continue;
+      out.push({
+        ...r,
+        request_code: `ADJ-${coCode}-${String(r.id).padStart(4, '0')}`,
+        company_id: co.id,
+        company_name: companyLabel(co),
+        company_code: co.company_code ?? '',
+        old_stock: r3(num(r.old_stock)),
+        adj_qty: r3(num(r.adj_qty)),
+        requested_final_stock: r3(num(r.requested_final_stock)),
+        current_stock: r3(num(r.current_stock)),
+        applied_before_stock: r.applied_before_stock == null ? null : r3(num(r.applied_before_stock)),
+        applied_final_stock: r.applied_final_stock == null ? null : r3(num(r.applied_final_stock)),
+      });
+    }
+  }
+  out.sort((a, b) => (SA_ORDER[a.status] ?? 9) - (SA_ORDER[b.status] ?? 9) || String(b.requested_at || '').localeCompare(String(a.requested_at || '')) || b.id - a.id);
+  return out;
+}));
+
+app.post('/api/admin/stock-adjustments/:companyId/:id', h((req) => {
+  const co = companyRow(req.params.companyId);
+  if (!co) throw new Error('Company not found');
+  const action = String(req.body?.action || '').toLowerCase();
+  if (action !== 'approve' && action !== 'reject') throw new Error('Invalid action — must be approve or reject');
+  const remarks = String(req.body?.remarks ?? '').trim();
+  if (action === 'reject' && !remarks) throw new Error('Rejection reason is required');
+
+  const d = companyDb(co);
+  ensureStockAdjTable(d);
+  const a = authOf(req);
+  d.exec('BEGIN IMMEDIATE');
+  try {
+    const sa = d.prepare('SELECT * FROM stock_adjustments WHERE id=?').get(req.params.id) as Row | undefined;
+    if (!sa) throw new Error('Stock adjustment request not found');
+    if (sa.status !== 'Pending') throw new Error(`Request has already been ${sa.status} and cannot be processed again`);
+
+    if (action === 'reject') {
+      d.prepare(`
+        UPDATE stock_adjustments
+        SET status='Rejected', action_by_id=?, action_by_name=?, action_at=datetime('now','localtime'), action_remarks=?
+        WHERE id=? AND status='Pending'
+      `).run(a.userId, a.name, remarks, Number(sa.id));
+      d.exec('COMMIT');
+      return { ok: true, status: 'Rejected' };
+    }
+
+    // Approve: compute LIVE stock inside BEGIN IMMEDIATE so concurrent sales/purchases are never overwritten
+    const it = itemLiveStockOn(d, Number(sa.item_id));
+    if (!it) throw new Error('Product no longer exists');
+    let det: Record<string, any> = {};
+    try { det = JSON.parse(String(it.details || '{}')); } catch { /* ignore */ }
+    const allowNegative = String(det.negative || '').toUpperCase() === 'YES';
+    const liveStock = r3(num(it.stock));
+    const adjQty = r3(num(sa.adj_qty));
+    const finalStock = r3(liveStock + adjQty);
+    if (finalStock < -0.0005 && !allowNegative) {
+      throw new Error(`Insufficient current stock (${liveStock}) — applying ${adjQty} would make stock negative (${finalStock})`);
+    }
+    const upd = d.prepare(`
+      UPDATE stock_adjustments
+      SET status='Approved', applied_before_stock=?, applied_final_stock=?,
+          action_by_id=?, action_by_name=?, action_at=datetime('now','localtime'), action_remarks=?
+      WHERE id=? AND status='Pending'
+    `).run(liveStock, finalStock, a.userId, a.name, remarks || 'Approved by SuperAdmin', Number(sa.id));
+    if (!upd.changes) throw new Error('Request was already processed concurrently');
+
+    d.prepare('UPDATE items SET opening_stock = ROUND(opening_stock + ?, 3) WHERE id=?').run(adjQty, it.id);
+    d.exec('COMMIT');
+    return { ok: true, status: 'Approved', applied_before_stock: liveStock, applied_final_stock: finalStock };
+  } catch (e) {
+    try { d.exec('ROLLBACK'); } catch { /* ignore */ }
+    throw e;
+  }
+}));
+
 app.get('/api/reports/ledger/:id', h((req) => {
   const rdb = resolveLedgerReadDb(req);
   const { from = '0000-01-01', to = '9999-12-31' } = req.query as Record<string, string>;

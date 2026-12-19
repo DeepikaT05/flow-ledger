@@ -98,6 +98,7 @@ export function permsForAction(action: string): string[] | null {
     case 'report.summary': return arg.startsWith('GP') ? ['reports.profit'] : ['reports.daily', 'books.registers'];
     case 'jewel.goldrates': case 'jewel.making': case 'jewel.makingparty': case 'jewel.dstone': case 'jewel.dstoneparty': return ['masters.item'];
     case 'report.stockval':
+    case 'stock.edit': return ['masters.item', 'reports.stock'];
     case 'report.stock': case 'report.filtered_stock': case 'report.negstock': case 'report.batch': case 'report.expiry': case 'report.near_expiry': case 'report.reorder': return ['reports.stock'];
     case 'report.gp': return ['reports.profit'];
     case 'report.mis': case 'report.mop': case 'report.itemsale': case 'report.mrsale':

@@ -49,6 +49,7 @@ const ACTIONS: Record<string, (arg?: string) => unknown> = {
   'report.credit_limits': () => R.creditLimitsManagement(),
   'report.outstanding': (k) => R.outstanding(k!),
   'report.stock': (arg) => (arg === 'filtered' ? filteredStock() : currentStock()),
+  'stock.edit': () => import('./editstock.ts').then((m) => m.editStock()),
   'report.filtered_stock': () => filteredStock(),
   // Jewellery company: tag-wise STOCK VALUATION; every other business keeps Current Stock.
   'report.stockval': () => (currentCompanyJewel ? import('./jewelrates.ts').then((m) => m.jewelStockValuation()) : currentStock()),
