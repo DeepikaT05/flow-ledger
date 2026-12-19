@@ -108,7 +108,7 @@ export async function billAlteration(list: BillRef[], index: number, onChange?: 
           </div>
           <div class="info2">
             <div class="kv"><span class="k">MRP Value :</span><b>${f2(mrpValue)}</b></div>
-            <div class="kv"><span class="k">Amount :</span><b>${f2(b.gross)}</b></div>
+            <div class="kv"><span class="k">Amount :</span><b>${f2(b.net)}</b></div>
             <div class="kv"><span class="k">Balance :</span><b>${party ? Math.round(Math.abs(party.balance)) : ''}</b></div>
           </div>
           <div class="info3">

@@ -580,7 +580,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       const metalOf = (m: string) => live.reduce((t, r) => t + (r.jw && (r.jw.metal || 'GOLD') === m ? r.jw.pure : 0), 0);
       screen.querySelector('.info2')!.innerHTML = `
         <div class="kv"><span class="k">MRP Value :</span><b>${f2(mrpValue)}</b></div>
-        <div class="kv"><span class="k">Amount :</span><b>${f2(sum((j) => j.amount))}</b></div>
+        <div class="kv"><span class="k">Amount :</span><b>${f2(net)}</b></div>
         <div class="kv"><span class="k">Making :</span><b>${f2(sum((j) => j.makingAmt))}</b></div>
         <div class="kv"><span class="k">Extra Good :</span><b>${f2(sum((j) => j.extra))}</b></div>
         <div class="kv"><span class="k">Balance :</span><b>${party ? f2(Math.abs(party.balance + (PARTY_DR.has(type) ? net : -net))) : '0.00'}</b></div>
@@ -614,7 +614,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       <div><span class="k">Chall.</span>: &nbsp; Date :</div>`;
     screen.querySelector('.info2')!.innerHTML = `
       <div class="kv"><span class="k">MRP Value :</span><b>${f2(mrpValue)}</b></div>
-      <div class="kv"><span class="k">Amount :</span><b>${f2(gross)}</b></div>
+      <div class="kv"><span class="k">Amount :</span><b>${f2(net)}</b></div>
       <div class="kv"><span class="k">Balance :</span><b>${party ? f2(Math.abs(party.balance + (PARTY_DR.has(type) ? net : -net))) : '0.00'}</b></div>
       <div class="kv"><span class="k">Cr.Limit :</span><b>${party?.credit_limit ? f2(party.credit_limit) : '0.00'}</b>${party && (type === 'SALE' || type === 'SALE_CHALLAN') ? creditBadge(creditStatus(party, editing ? 0 : net)) : ''}</div>`;
     screen.querySelector('.info3')!.innerHTML = `
