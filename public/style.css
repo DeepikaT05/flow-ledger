@@ -1934,6 +1934,17 @@ table.jw-grid-bill td, table.jw-grid-bill th { font-size: 16px; }
 .win.marg.marg-prod-jw .pf-jw-main input:focus { background: #1c4f9c; color: #fff; outline: none; }
 .win.marg.marg-prod-jw .pf-jw-main select { font-family: Tahoma, "Segoe UI", sans-serif; font-size: 13px; background: #fff; color: #000; border: 1px solid #8a8a8a; height: 21px; padding: 0 2px; }
 .win.marg.marg-prod-jw .pf-jw-main select:focus { background: #1c4f9c; color: #fff; outline: none; }
+
+table.marg-grid.es-hist-tbl { width: 100%; table-layout: fixed; border-collapse: collapse; font-family: Tahoma, Arial, sans-serif; }
+table.marg-grid.es-hist-tbl th { position: sticky; top: 0; z-index: 2; font-size: 11px; font-weight: bold; padding: 6px 4px; background: #d8e7f3; color: var(--marg-lbl); border: 1px solid #b9c7d2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+table.marg-grid.es-hist-tbl td { font-size: 11.5px; padding: 5px 5px; height: auto; border: 1px solid #cfdae4; white-space: normal; word-break: break-word; overflow: visible; vertical-align: middle; line-height: 1.28; color: #1e293b; }
+table.marg-grid.es-hist-tbl td.n { text-align: right; white-space: nowrap; }
+table.marg-grid.es-hist-tbl td:nth-child(1),
+table.marg-grid.es-hist-tbl td:nth-child(3),
+table.marg-grid.es-hist-tbl td:nth-child(5),
+table.marg-grid.es-hist-tbl td:nth-child(12) { white-space: nowrap; text-align: center; }
+table.marg-grid.es-hist-tbl td:nth-child(1) { text-align: left; }
+table.marg-grid.es-hist-tbl td:nth-child(3) { font-family: Consolas, monospace; font-size: 11px; }
 /* JEWELLERY: AVAILABLE STOCKS / Ref. and PARTY HISTORY */
 .jw-refs { background: #e4f0fb; font-family: "Courier New", Consolas, monospace; }
 .jw-refs-list { max-height: 330px; overflow: auto; }

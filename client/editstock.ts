@@ -51,9 +51,9 @@ const allowsNeg = (it: Item & { details?: string }) => {
 };
 
 function statusBadge(st: string): string {
-  if (st === 'Approved') return '<span style="background:#dcfce7;color:#166534;border:1px solid #86efac;padding:1px 6px;border-radius:3px;font-size:11px;font-weight:bold;">Approved</span>';
-  if (st === 'Rejected') return '<span style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;padding:1px 6px;border-radius:3px;font-size:11px;font-weight:bold;">Rejected</span>';
-  return '<span style="background:#fef9c3;color:#854d0e;border:1px solid #fde047;padding:1px 6px;border-radius:3px;font-size:11px;font-weight:bold;">Pending Approval</span>';
+  if (st === 'Approved') return '<span style="background:#dcfce7;color:#166534;border:1px solid #86efac;padding:1px 5px;border-radius:3px;font-size:10px;font-weight:bold;white-space:nowrap;">Approved</span>';
+  if (st === 'Rejected') return '<span style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5;padding:1px 5px;border-radius:3px;font-size:10px;font-weight:bold;white-space:nowrap;">Rejected</span>';
+  return '<span style="background:#fef9c3;color:#854d0e;border:1px solid #fde047;padding:1px 4px;border-radius:3px;font-size:10px;font-weight:bold;white-space:nowrap;">Pending Approval</span>';
 }
 
 export async function editStock() {
@@ -99,22 +99,22 @@ export async function editStock() {
   historyPane.innerHTML = `
     <div class="es-filters" style="display:flex;gap:6px;align-items:center;padding:6px 12px;background:#eef3f8;border-bottom:1px solid #b5c4d2;font-family:Tahoma,Arial,sans-serif;"></div>
     <div style="flex:1;overflow:auto;background:#fff;">
-      <table class="marg-grid" style="width:100%;border-collapse:collapse;font-family:Tahoma,Arial,sans-serif;font-size:12.5px;">
+      <table class="marg-grid es-hist-tbl">
         <thead>
           <tr>
-            <th style="position:sticky;top:0;width:110px;">REQ ID</th>
-            <th style="position:sticky;top:0;">PRODUCT</th>
-            <th style="position:sticky;top:0;width:90px;">CODE</th>
-            <th class="n" style="position:sticky;top:0;width:75px;">OLD</th>
-            <th style="position:sticky;top:0;width:75px;">TYPE</th>
-            <th class="n" style="position:sticky;top:0;width:75px;">ADJ QTY</th>
-            <th class="n" style="position:sticky;top:0;width:80px;">PROPOSED</th>
-            <th class="n" style="position:sticky;top:0;width:80px;">APPLIED</th>
-            <th style="position:sticky;top:0;width:170px;">REMARKS / REASON</th>
-            <th style="position:sticky;top:0;width:95px;">REQUESTED BY</th>
-            <th style="position:sticky;top:0;width:130px;">DATE &amp; TIME</th>
-            <th style="position:sticky;top:0;width:120px;">STATUS</th>
-            <th style="position:sticky;top:0;width:170px;">ADMIN REMARKS</th>
+            <th style="width:9.5%;">REQ ID</th>
+            <th style="width:12.5%;">PRODUCT</th>
+            <th style="width:7.5%;">CODE</th>
+            <th class="n" style="width:4.5%;">OLD</th>
+            <th style="width:6.5%;">TYPE</th>
+            <th class="n" style="width:5%;">ADJ</th>
+            <th class="n" style="width:6%;">PROPOSED</th>
+            <th class="n" style="width:5.5%;">APPLIED</th>
+            <th style="width:10.5%;">REMARKS</th>
+            <th style="width:6.5%;">REQ. BY</th>
+            <th style="width:8.5%;">DATE &amp; TIME</th>
+            <th class="c" style="width:8%;">STATUS</th>
+            <th style="width:9.5%;">ADMIN REMARKS</th>
           </tr>
         </thead>
         <tbody class="es-hist-body"></tbody>
