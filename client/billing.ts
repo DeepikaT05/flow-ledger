@@ -167,9 +167,6 @@ async function billHtml(id: number) {
     <rect x="22" y="26" width="2" height="2" fill="#000"/><rect x="25" y="27" width="3" height="2" fill="#000"/><rect x="29" y="26" width="2" height="3" fill="#000"/>
   </svg>`;
 
-  const minRows = 8;
-  const fillerCount = Math.max(0, minRows - b.lines.length);
-
   // JEWELLERY company: the item table is by weight (gross / stone / net / purity / pure), with
   // the gold rate, making and stone value — as a MARG jewellery invoice — and no batch / expiry.
   const isJewelCo = isJewellery(c.business_type);
@@ -231,7 +228,7 @@ async function billHtml(id: number) {
                 <td style="text-align:right">${j.stoneAmt ? Number(j.stoneAmt).toFixed(2) : ''}</td>
                 <td style="text-align:right;font-weight:bold">${Number(l.taxable).toFixed(2)}</td>
               </tr>`;
-  }).join('') + Array.from({ length: fillerCount }, () => `<tr class="blank-row"><td>&nbsp;</td>${'<td></td>'.repeat(12)}</tr>`).join('');
+  }).join('') + `<tr class="inv-stretch"><td>&nbsp;</td>${'<td></td>'.repeat(12)}</tr>`;
   const jwFoot = `
             <tr class="inv-tot-row">
               <td colspan="3" class="tot-lbl">TOTAL</td>
@@ -281,8 +278,9 @@ async function billHtml(id: number) {
         </div>
       </div>`;
 
+  const fitPage = b.lines.length <= 15;
   const html = `
-    <div class="inv-page${jewel ? '' : ' agro-inv'}">
+    <div class="inv-page${jewel ? '' : ' agro-inv'}${fitPage ? ' inv-fit' : ''}">
       <!-- HEADER -->
       ${jewel ? `
       <div class="inv-hdr">
@@ -349,10 +347,9 @@ async function billHtml(id: number) {
                 <td style="text-align:right">${l.gst_rate ? (l.gst_rate / 2).toFixed(2) : '0.00'}</td>
                 <td style="text-align:right;font-weight:bold">${Number(l.amount).toFixed(2)}</td>
               </tr>`).join('')}
-            ${Array.from({ length: Math.max(0, 6 - b.lines.length) }, () => `
-              <tr class="blank-row">
-                <td>&nbsp;</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
-              </tr>`).join('')}`}
+            <tr class="inv-stretch">
+              <td>&nbsp;</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>
+            </tr>`}
           </tbody>
           <tfoot>${jewel ? jwFoot : `
             <tr class="inv-tot-row">
