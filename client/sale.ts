@@ -450,15 +450,32 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   const screen = h('div', { class: 'marg-screen' });
   const bar = margBar(ENTRY_TITLE[type]);
   screen.innerHTML = `
+    ${refEntry ? `
+    <div class="marg-head marg-head-ref">
+      <div class="mhr-row">
+        <span class="mhr-lbl">Name</span><span class="mhr-col">:</span>
+        <input class="val mhr-name" data-f="name" readonly>
+        <span class="mhr-lbl mhr-date-lbl">Date</span><span class="mhr-col">:</span>
+        <input class="val date" data-f="date" size="10" maxlength="10" autocomplete="off">
+      </div>
+      <div class="mhr-row">
+        <span class="mhr-lbl">Entry No</span><span class="mhr-col">:</span>
+        <input class="val" data-f="no" size="9">
+        <span class="mhr-pno-lbl">Party No:</span>
+        <input class="val mhr-pno" data-f="pno" autocomplete="off" spellcheck="false">
+        <span class="mhr-dt-lbl">Dt:</span>
+        <input class="val date mhr-dt" data-f="pdt" size="10" maxlength="10" autocomplete="off">
+        <span class="mhr-type-lbl">Type</span><span class="mhr-col">:</span>
+        <div class="mhr-type-wrap"><input class="val" data-f="type" readonly>${!isPurchase(type) ? `<select class="val" data-f="rateType" title="Party Selling Rate (A/B)"><option value="">Default</option><option value="A">Rate A</option><option value="B">Rate B</option></select>` : ''}</div>
+        <input type="hidden" data-f="mr">
+      </div>
+    </div>` : `
     <div class="marg-head">
       <label>Name</label><input class="val" data-f="name" readonly>
       <label>Date</label><input class="val date" data-f="date" size="10" maxlength="10" autocomplete="off">
-      ${refEntry
-        ? `<label>Entry No.</label><div style="display:flex;align-items:center;gap:6px;flex-wrap:nowrap;"><input class="val" data-f="no" size="9"> <span style="color:var(--marg-lbl);white-space:nowrap;">Party No:</span> <input class="val" data-f="pno" size="13" placeholder="Bill / Ref No." autocomplete="off" style="text-transform:uppercase;min-width:110px;">
-            <span style="color:var(--marg-lbl);white-space:nowrap;">Dt:</span> <input class="val date" data-f="pdt" size="10" maxlength="10" autocomplete="off"> <span style="color:var(--marg-lbl);white-space:nowrap;">M.R.:</span> <input class="val" data-f="mr" readonly size="7"></div>`
-        : '<label>Bill No.</label><div><input class="val" data-f="no" size="10"> <span style="color:var(--marg-lbl)">M.R.:</span> <input class="val" data-f="mr" readonly size="10"></div>'}
+      <label>Bill No.</label><div><input class="val" data-f="no" size="10"> <span style="color:var(--marg-lbl)">M.R.:</span> <input class="val" data-f="mr" readonly size="10"></div>
       <label>Type</label><div style="display:flex;gap:6px;align-items:center;"><input class="val" data-f="type" readonly style="flex:1;min-width:75px;">${!isPurchase(type) ? `<select class="val" data-f="rateType" title="Party Selling Rate (A/B)" style="width:92px;font-weight:700;"><option value="">Default</option><option value="A">Rate A</option><option value="B">Rate B</option></select>` : ''}</div>
-    </div>
+    </div>`}
     <div class="marg-rows"><table class="marg-grid${jewel ? ' jw-grid-bill' : ''}"><thead><tr>
       ${jewel ? JW_COLS.map((c) => `<th class="${c.num ? 'n' : ''}" style="width:${c.w}">${c.label}</th>`).join('') : GRID_COLS.map((c) => `<th class="${c.num ? 'n' : ''}${c.center ? ' c' : ''}" style="width:${c.w};${c.center ? 'text-align:center;' : ''}">${c.key === 'rate' && isPurchase(type) ? 'P.RATE' : c.label}</th>`).join('')}
       <th class="n">AMOUNT</th></tr></thead><tbody></tbody></table></div>

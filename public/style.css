@@ -758,6 +758,23 @@ body.boot #bootfoot { display: flex; justify-content: space-between; align-items
 /* ---------- SALE RETURN (BILL DETAILS, Save In) */
 .sr-import { color: #7a1fbf; font: bold 12px Tahoma, sans-serif; }
 .win.marg .marg-head input[data-f=pno], .win.marg .marg-head input[data-f=pdt] { width: 140px; }
+.marg-head.marg-head-ref { display: flex; flex-direction: column; gap: 4px; padding: 6px 14px; }
+.marg-head.marg-head-ref .mhr-row { display: flex; align-items: center; width: 100%; gap: 0; }
+.marg-head.marg-head-ref .mhr-lbl { color: var(--marg-lbl); font-size: 16px; width: 92px; flex: none; white-space: nowrap; }
+.marg-head.marg-head-ref .mhr-date-lbl { width: 58px; margin-left: 16px; }
+.marg-head.marg-head-ref .mhr-col { color: var(--marg-lbl); font-size: 16px; width: 16px; flex: none; text-align: center; }
+.marg-head.marg-head-ref .mhr-name { flex: 1; min-width: 180px; }
+.win.marg .marg-head.marg-head-ref input[data-f=date] { width: 150px; max-width: 150px; flex: none; font-size: 20px; }
+.win.marg .marg-head.marg-head-ref input[data-f=no] { width: 120px; flex: none; font-size: 19px; }
+.marg-head.marg-head-ref .mhr-pno-lbl { color: var(--marg-lbl); font-size: 16px; margin-left: 28px; margin-right: 4px; flex: none; white-space: nowrap; }
+.win.marg .marg-head.marg-head-ref input[data-f=pno].mhr-pno { width: 220px; max-width: 240px; flex: none; text-transform: uppercase; background: #fff; border: 1px solid #6b8079; padding: 1px 6px; height: 26px; font-size: 18px; letter-spacing: 0.8px; color: #0b2545; }
+.win.marg .marg-head.marg-head-ref input[data-f=pno].mhr-pno:focus { background: #1c4438; color: #fff; border-color: #1c4438; outline: none; }
+.marg-head.marg-head-ref .mhr-dt-lbl { color: var(--marg-lbl); font-size: 16px; margin-left: 16px; margin-right: 4px; flex: none; white-space: nowrap; }
+.win.marg .marg-head.marg-head-ref input[data-f=pdt].mhr-dt { width: 145px; flex: none; font-size: 19px; }
+.marg-head.marg-head-ref .mhr-type-lbl { color: var(--marg-lbl); font-size: 16px; margin-left: 18px; flex: none; white-space: nowrap; }
+.marg-head.marg-head-ref .mhr-type-wrap { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 110px; }
+.marg-head.marg-head-ref .mhr-type-wrap input[data-f=type] { flex: 1; min-width: 70px; width: auto; }
+.marg-head.marg-head-ref .mhr-type-wrap select[data-f=rateType] { width: 92px; flex: none; font-weight: 700; }
 .sr-details { display: grid; grid-template-columns: 1fr 300px; font-family: "Courier New", monospace; font-size: 18px; background: var(--marg-bg); min-height: 420px; }
 .sr-details .form { display: grid; grid-template-columns: 260px 1fr; gap: 3px 10px; padding: 14px 26px; align-content: start; }
 .sr-details label::after { content: " :"; float: right; }
