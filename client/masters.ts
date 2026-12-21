@@ -82,7 +82,7 @@ const itemCols = [
 
 export async function itemList() {
   const m = await import('./stock.ts');
-  return m.closingStock(['MAIN STORE']);
+  return m.currentStock();
 }
 
 // ------------------------------------------------------------------ price list (rate updation)

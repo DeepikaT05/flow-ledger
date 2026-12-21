@@ -51,7 +51,11 @@ export function selectStore(): Promise<string[] | null> {
     const picked = new Set<string>();
     let sel = 0;
     const draw = () => {
-      rowsBox.innerHTML = STORES.map((s, i) => `<div class="${i === sel ? 'sel' : ''}">${picked.has(s) ? '&#10004; ' : ''}${esc(s)}</div>`).join('');
+      rowsBox.innerHTML = STORES.map((s, i) => `<div data-i="${i}" class="${i === sel ? 'sel' : ''}">${picked.has(s) ? '&#10004; ' : ''}${esc(s)}</div>`).join('');
+      rowsBox.querySelectorAll<HTMLElement>('[data-i]').forEach((el) => {
+        el.onclick = () => { sel = Number(el.dataset.i); draw(); find.focus(); };
+        el.ondblclick = () => { sel = Number(el.dataset.i); const cur = STORES[sel]; finish(picked.size ? STORES.filter((s) => picked.has(s)) : [cur]); };
+      });
     };
     let done = false;
     const finish = (v: string[] | null) => { if (done) return; done = true; w.close(); resolve(v); };

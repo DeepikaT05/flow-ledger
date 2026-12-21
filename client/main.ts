@@ -7,7 +7,7 @@ import { saleEntry } from './sale.ts';
 import { voucherEntry, voucherList, voucherMenu } from './vouchers.ts';
 import { receiptEntry, type VType } from './receipt.ts';
 import { bookScreen } from './daybook.ts';
-import { currentStock, closingStock, filteredStock, batchStock, selectStore } from './stock.ts';
+import { currentStock, filteredStock, batchStock } from './stock.ts';
 import * as R from './reports.ts';
 import { boot, login, changeCompany, isBooting } from './startup.ts';
 import { usersWindow, rolesWindow } from './admin.ts';
@@ -25,14 +25,8 @@ const ACTIONS: Record<string, (arg?: string) => unknown> = {
   'group.list': () => groupList(),
   'group.add': () => groupForm(),
   'item.add': () => itemForm(),
-  // Ctrl+I: SELECT STORE first when the company keeps more than one store.
-  'item.list': async () => {
-    const { storeNames } = await import('./storemaster.ts');
-    const names = await storeNames();
-    if (names.length <= 1) return closingStock(names);
-    const stores = await selectStore();
-    if (stores) await closingStock(stores);
-  },
+  // Ctrl+I: always show SELECT STORE first, then list only the selected store's items.
+  'item.list': () => currentStock(),
   'item.prices': (by) => priceList(by === 'company'),
   'item.register': () => itemRegister(),
   'company.edit': () => companyForm(),
