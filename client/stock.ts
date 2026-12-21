@@ -9,7 +9,7 @@ import { itemForm, type Item } from './masters.ts';
 import { downloadCsv, addExportToMargBar } from './export.ts';
 import { isJewellery } from './jewellery.ts';
 
-/** This edition keeps all stock in one store; MARG lists every store maintained. */
+/** Stores from STORE MASTER; each product is kept in one store (MAIN STORE unless set in the product). */
 let STORES = ['MAIN STORE'];
 /** Stores from STORE MASTER (refreshed whenever a store list is shown). */
 async function refreshStores() {
@@ -247,8 +247,10 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
   let view: Item[] = [];
   let sel = 0;
 
-  /** Stock in the chosen stores — everything is held in MAIN STORE in this edition. */
-  const stockOf = (it: Item) => (stores.includes('MAIN STORE') ? it.stock : 0);
+  /** Is the product kept in one of the chosen stores? */
+  const inStores = (it: Item) => stores.includes(it.store_name || 'MAIN STORE');
+  /** Stock in the chosen stores. */
+  const stockOf = (it: Item) => (inStores(it) ? it.stock : 0);
   const setTitle = () => {
     let statusLabel = '';
     if (inStock || stockStatus === 'available') statusLabel = ' : [Available Stock Only]';
@@ -271,6 +273,7 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
   function applyFilter() {
     const q = findInput ? findInput.value.trim().toLowerCase() : '';
     view = all.filter((it) => {
+      if (!inStores(it)) return false;
       const s = stockOf(it);
       if (inStock || stockStatus === 'available') {
         if (s <= 0) return false;
@@ -432,7 +435,12 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
       return true;
     }
     if (k === 'F2') {
-      itemForm().then((r) => { if (r) load(); });
+      // A new product from one store's list is kept in that store.
+      (async () => {
+        const st = stores.length === 1 ? (await api<{ id: number; name: string }[]>('/stores').catch(() => [])).find((x) => x.name === stores[0]) : undefined;
+        const r = await itemForm(st ? { details: JSON.stringify({ store_id: String(st.id) }) } : undefined);
+        if (r) load();
+      })();
       return true;
     }
     if (k === 'F3' && view[sel]) {
@@ -986,7 +994,7 @@ export async function itemView(
   let sel = 0;
   let lines: ItemViewLine[] = [];
   let d: Register | null = null;
-  const main = stores.includes('MAIN STORE');
+  const main = stores.includes(it.store_name || 'MAIN STORE');
   const u = (it.unit ?? '').toUpperCase();
   const v2 = (n: number | null) => (n == null ? '****' : f2(n));
 

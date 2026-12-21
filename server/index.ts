@@ -47,8 +47,12 @@ const h = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => 
 // ---------------------------------------------------------------- stock
 const IN_TYPES = `'PURCHASE','PURCHASE_CHALLAN','SALE_RETURN'`;
 const OUT_TYPES = `'SALE','SALE_CHALLAN','COUNTER_SALE','PURCHASE_RETURN'`;
+/** The store (STORE MASTER) a product is kept in — items.details.store_id; MAIN STORE (id 1) when unset or gone. */
+const ITEM_STORE = `COALESCE((SELECT st.id FROM stores st WHERE st.id = CAST(json_extract(i.details,'$.store_id') AS INTEGER)), 1)`;
 const STOCK_SQL = `
-  SELECT i.*, i.opening_stock
+  SELECT i.*, ${ITEM_STORE} AS store_id,
+    COALESCE((SELECT st.name FROM stores st WHERE st.id = ${ITEM_STORE}), 'MAIN STORE') AS store_name,
+    i.opening_stock
     + COALESCE((SELECT SUM(bi.qty+bi.free) FROM bill_items bi JOIN bills b ON b.id=bi.bill_id
                 WHERE bi.item_id=i.id AND b.type IN (${IN_TYPES})),0)
     - COALESCE((SELECT SUM(bi.qty+bi.free) FROM bill_items bi JOIN bills b ON b.id=bi.bill_id
@@ -663,7 +667,11 @@ app.delete('/api/ledgers/:id', h((req) => {
 }));
 
 // ---------------------------------------------------------------- items
-app.get('/api/items', h(() => db.prepare(`${STOCK_SQL} ORDER BY i.name`).all()));
+app.get('/api/items', h((req) => {
+  const storeId = Number(req.query.store_id);
+  if (Number.isInteger(storeId) && storeId > 0) return db.prepare(`${STOCK_SQL} WHERE ${ITEM_STORE}=? ORDER BY i.name`).all(storeId);
+  return db.prepare(`${STOCK_SQL} ORDER BY i.name`).all();
+}));
 // ITEM REGISTER (Current Stock → Enter): opening, every bill in the period with RECEIVE /
 // ISSUE / running BALANCE, and the Opening / Sales-S/R / Purchase-P/R / Other / Balance box.
 // Cost-based values sit under "value" so roles without the cost power get them masked.
@@ -1180,8 +1188,8 @@ app.get('/api/bills', h((req) => {
     ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY b.date DESC, b.id DESC`).all(...args);
 }));
 app.get('/api/bills/:id', h((req) => {
-  const bill = db.prepare(`SELECT b.*, l.name AS party, s.name AS mr_name FROM bills b JOIN ledgers l ON l.id=b.party_id
-    LEFT JOIN salesmen s ON s.id=b.mr_id WHERE b.id=?`).get(req.params.id);
+  const bill = db.prepare(`SELECT b.*, l.name AS party, s.name AS mr_name, st.name AS store_name FROM bills b JOIN ledgers l ON l.id=b.party_id
+    LEFT JOIN salesmen s ON s.id=b.mr_id LEFT JOIN stores st ON st.id=b.store_id WHERE b.id=?`).get(req.params.id);
   if (!bill) throw new Error('Bill not found');
   const lines = db.prepare(`SELECT bi.*, i.name AS item_name, i.unit, i.pack, i.hsn, i.gst_rate AS item_gst FROM bill_items bi JOIN items i ON i.id=bi.item_id
     WHERE bill_id=? ORDER BY bi.id`).all(req.params.id) as any[];
@@ -1210,7 +1218,7 @@ function jwOf(v: unknown): Record<string, unknown> | null {
 interface PaymentIn { ledger_id: number; amount: number; remark?: string; detail?: string }
 interface BillIn {
   type: string; no?: string; date: string; party_id: number; mode?: string; narration?: string; lines: BillLineIn[];
-  ref_no?: string; ref_date?: string; reason?: string; against_bill_id?: number | null; calc_type?: string;
+  ref_no?: string; ref_date?: string; reason?: string; against_bill_id?: number | null; calc_type?: string; store_id?: number | null;
   mr_id?: number; sale_type?: string; walkin_name?: string; walkin_gstin?: string; walkin_mobile?: string; walkin_address?: string;
   payments?: PaymentIn[];
   cd_pct?: number; cd_amt?: number; freight?: number; other_charges?: number; round_off?: number;
@@ -1389,18 +1397,19 @@ function saveBill(body: BillIn, id?: number) {
       c.gross, c.discount, c.taxable, c.tax, c.cd_pct, c.cd_amt, c.freight, c.other_charges, c.round_off, c.net, body.narration ?? '',
       body.mr_id ?? null, body.sale_type === 'CENTRAL' ? 'CENTRAL' : 'LOCAL',
       body.walkin_name ?? '', body.walkin_gstin ?? '', body.walkin_mobile ?? '', body.walkin_address ?? '',
-      body.ref_no ?? '', body.ref_date ?? '', body.reason ?? '', body.against_bill_id || null, body.calc_type ?? ''] as SQLInputValue[];
+      body.ref_no ?? '', body.ref_date ?? '', body.reason ?? '', body.against_bill_id || null, body.calc_type ?? '',
+      Number(body.store_id) > 0 ? Number(body.store_id) : null] as SQLInputValue[];
     let billId = id;
     if (billId) {
       db.prepare(`UPDATE bills SET type=?,no=?,date=?,party_id=?,mode=?,gross=?,discount=?,taxable=?,tax=?,cd_pct=?,cd_amt=?,freight=?,other_charges=?,round_off=?,net=?,narration=?,
-        mr_id=?,sale_type=?,walkin_name=?,walkin_gstin=?,walkin_mobile=?,walkin_address=?,ref_no=?,ref_date=?,reason=?,against_bill_id=?,calc_type=?
+        mr_id=?,sale_type=?,walkin_name=?,walkin_gstin=?,walkin_mobile=?,walkin_address=?,ref_no=?,ref_date=?,reason=?,against_bill_id=?,calc_type=?,store_id=?
         WHERE id=?`).run(...args, billId);
       db.prepare('DELETE FROM bill_items WHERE bill_id=?').run(billId);
       db.prepare('DELETE FROM bill_payments WHERE bill_id=?').run(billId);
     } else {
       billId = Number(db.prepare(`INSERT INTO bills (type,no,date,party_id,mode,gross,discount,taxable,tax,cd_pct,cd_amt,freight,other_charges,round_off,net,narration,
-        mr_id,sale_type,walkin_name,walkin_gstin,walkin_mobile,walkin_address,ref_no,ref_date,reason,against_bill_id,calc_type)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...args).lastInsertRowid);
+        mr_id,sale_type,walkin_name,walkin_gstin,walkin_mobile,walkin_address,ref_no,ref_date,reason,against_bill_id,calc_type,store_id)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...args).lastInsertRowid);
     }
     const insL = db.prepare(`INSERT INTO bill_items (bill_id,item_id,batch_id,batch,expiry,qty,free,rate,disc_pct,gst_rate,mrp,taxable,tax,amount,jw)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
@@ -1434,7 +1443,7 @@ function saveBill(body: BillIn, id?: number) {
             const sale = num(it?.sale_rate);
             const pRate = body.type === 'SALE_RETURN' ? 0 : (l.rate || num(it?.purchase_rate));
             l.batch_id = Number(insB.run(l.item_id, batch, l.expiry ?? '', num(l.mrp), sale, sale, pRate,
-              supplier, body.type === 'SALE_RETURN' ? '' : (body.ref_no || no), body.date).lastInsertRowid);
+              supplier, body.type === 'SALE_RETURN' ? '' : (body.ref_no || no), body.type === 'SALE_RETURN' ? body.date : (body.ref_date || body.date)).lastInsertRowid);
           }
         }
 
@@ -1444,7 +1453,7 @@ function saveBill(body: BillIn, id?: number) {
             db.prepare("UPDATE batches SET expiry=? WHERE id=? AND (expiry IS NULL OR expiry='' OR expiry!=?)").run(l.expiry, l.batch_id, l.expiry);
           }
           if (body.type === 'PURCHASE') {
-            db.prepare("UPDATE batches SET purchase_rate=?, invoice_no=?, invoice_date=?, supplier=? WHERE id=?").run(l.rate, body.ref_no || no, body.date, supplier, l.batch_id);
+            db.prepare("UPDATE batches SET purchase_rate=?, invoice_no=?, invoice_date=?, supplier=? WHERE id=?").run(l.rate, body.ref_no || no, body.ref_date || body.date, supplier, l.batch_id);
           }
         }
       }
@@ -1526,6 +1535,10 @@ app.delete('/api/stores/:id', h((req) => {
   const cur = db.prepare('SELECT * FROM stores WHERE id=?').get(Number(req.params.id)) as Row | undefined;
   if (!cur) throw new Error('Store not found');
   if (cur.is_system) throw new Error('MAIN STORE cannot be deleted');
+  const nItems = (db.prepare("SELECT COUNT(*) AS n FROM items WHERE CAST(json_extract(details,'$.store_id') AS INTEGER)=?").get(Number(cur.id)) as { n: number }).n;
+  if (nItems) throw new Error(`${nItems} product(s) are kept in ${cur.name} — move them to another store first`);
+  const nBills = (db.prepare('SELECT COUNT(*) AS n FROM bills WHERE store_id=?').get(Number(cur.id)) as { n: number }).n;
+  if (nBills) throw new Error(`${cur.name} is used in ${nBills} bill(s) — mark it Inactive instead`);
   db.prepare('DELETE FROM stores WHERE id=?').run(Number(req.params.id));
   return { ok: true };
 }));
@@ -2167,6 +2180,10 @@ function ensureStockAdjTable(d: typeof db) {
     CREATE INDEX IF NOT EXISTS ix_sa_status ON stock_adjustments(status, id DESC);
     CREATE INDEX IF NOT EXISTS ix_sa_item ON stock_adjustments(item_id, id DESC);
   `);
+  // EDIT STOCK: the M.R. the adjustment is for (optional).
+  for (const sql of ['ALTER TABLE stock_adjustments ADD COLUMN mr_id INTEGER', "ALTER TABLE stock_adjustments ADD COLUMN mr_name TEXT NOT NULL DEFAULT ''"]) {
+    try { d.exec(sql); } catch { /* column already there */ }
+  }
 }
 
 function itemLiveStockOn(d: typeof db, itemId: number): { id: number; name: string; unit: string; pack: string; details: string; opening_stock: number; stock: number } | undefined {
@@ -2240,11 +2257,17 @@ app.post('/api/stock-adjustments', h((req) => {
   }
   const adjType = adjQty > 0 ? 'Increase' : 'Decrease';
   const itemCode = String(det.code || det.barcode || '').trim();
+  let mrId: number | null = null, mrName = '';
+  if (req.body?.mr_id != null && req.body.mr_id !== '') {
+    const m = db.prepare('SELECT id, name FROM salesmen WHERE id=?').get(Number(req.body.mr_id)) as { id: number; name: string } | undefined;
+    if (!m) throw new Error('Selected M.R. not found');
+    mrId = m.id; mrName = m.name;
+  }
   const r = db.prepare(`
     INSERT INTO stock_adjustments
-      (item_id, item_name, item_code, old_stock, adj_qty, adj_type, requested_final_stock, remarks, status, requested_by_id, requested_by_name)
-    VALUES (?,?,?,?,?,?,?,?,'Pending',?,?)
-  `).run(it.id, it.name, itemCode, oldStock, adjQty, adjType, requestedFinal, remarks, a.userId, a.name);
+      (item_id, item_name, item_code, old_stock, adj_qty, adj_type, requested_final_stock, remarks, status, requested_by_id, requested_by_name, mr_id, mr_name)
+    VALUES (?,?,?,?,?,?,?,?,'Pending',?,?,?,?)
+  `).run(it.id, it.name, itemCode, oldStock, adjQty, adjType, requestedFinal, remarks, a.userId, a.name, mrId, mrName);
   const co = companyRow(a.companyId ?? 0);
   const coCode = String(co?.company_code || a.companyId || '');
   const id = Number(r.lastInsertRowid);

@@ -15,20 +15,23 @@ export async function billList(type: string) {
   const w = openWin(`Modify ${BILL_TITLE[types[0]] ?? 'Bill'}`, 'full',
     '<span><b>Enter / F3</b> Modify</span><span><b>F2</b> New</span><span><b>F10</b> Print</span><span><b>Alt+X</b> Export CSV</span><span><b>Del</b> Delete</span><span><b>Esc</b> Close</span>');
   w.body.style.height = '100%';
+  // Purchase lists also show the supplier's Invoice No. (entered at purchase time).
+  const showInv = types.some((t) => t === 'PURCHASE' || t === 'PURCHASE_CHALLAN');
   const g = new GridList<any>(w.body, [
-    { title: 'Date', get: (r) => fmtDate(r.date) }, { title: 'Bill No.', get: (r) => r.no },
+    { title: 'Date', get: (r) => fmtDate(r.date) }, { title: showInv ? 'Entry No.' : 'Bill No.', get: (r) => r.no },
+    ...(showInv ? [{ title: 'Invoice No.', get: (r: any) => r.ref_no ?? '' }] : []),
     { title: 'Party', get: (r) => r.party }, { title: 'Mode', get: (r) => r.mode },
     { title: 'Taxable', get: (r) => r.taxable, money: true }, { title: 'GST', get: (r) => r.tax, money: true },
     { title: 'Net Amount', get: (r) => r.net, money: true },
-  ], (r) => `${r.no} ${r.party}`);
-  g.footerRow = (rows) => `<tr class="total"><td colspan="4">Total (${rows.length} bills)</td><td class="n">${money(rows.reduce((s, r) => s + r.taxable, 0))}</td>
+  ], (r) => `${r.no} ${r.ref_no ?? ''} ${r.party}`);
+  g.footerRow = (rows) => `<tr class="total"><td colspan="${showInv ? 5 : 4}">Total (${rows.length} bills)</td><td class="n">${money(rows.reduce((s, r) => s + r.taxable, 0))}</td>
     <td class="n">${money(rows.reduce((s, r) => s + r.tax, 0))}</td><td class="n">${money(rows.reduce((s, r) => s + r.net, 0))}</td></tr>`;
   const exportCsv = () => exportGridCsv(
     `${(BILL_TITLE[types[0]] ?? 'Bills').replace(/[^a-zA-Z0-9_-]/g, '_')}_List.csv`,
     g.cols,
     g.view,
     [
-      'Total', `${g.view.length} bills`, '', '',
+      'Total', `${g.view.length} bills`, '', '', ...(showInv ? [''] : []),
       g.view.reduce((s, r) => s + Number(r.taxable || 0), 0).toFixed(2),
       g.view.reduce((s, r) => s + Number(r.tax || 0), 0).toFixed(2),
       g.view.reduce((s, r) => s + Number(r.net || 0), 0).toFixed(2),

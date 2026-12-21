@@ -222,6 +222,8 @@ const COMPANY_ALTERS = [
   'ALTER TABLE items ADD COLUMN rate_a REAL NOT NULL DEFAULT 0',
   'ALTER TABLE items ADD COLUMN rate_b REAL NOT NULL DEFAULT 0',
   "ALTER TABLE ledgers ADD COLUMN default_selling_rate TEXT NOT NULL DEFAULT ''",
+  // STORE MASTER: the store a sale was billed from (NULL = MAIN STORE).
+  'ALTER TABLE bills ADD COLUMN store_id INTEGER',
 ];
 
 export const SYS = {

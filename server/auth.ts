@@ -151,7 +151,9 @@ function voucherTypeOf(id: string) {
 }
 
 /** What a request needs. null = any logged-in user. `backdate` = the entry date to vet. */
-function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { date?: string; existing?: string } } {
+/** Purchase / purchase challan may be entered on an earlier date by every role (never a future one). */
+const PAST_DATE_OK = new Set(['PURCHASE', 'PURCHASE_CHALLAN']);
+function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { date?: string; existing?: string; pastOk?: boolean } } {
   const m = req.method, p = req.path, b = req.body ?? {};
   const id = p.split('/')[2];
 
@@ -187,10 +189,10 @@ function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { d
   if (/^\/bills/.test(p)) {
     if (p === '/bills/next-no') return { need: [[billCreatePerm(String(req.query.type))]] };
     if (m === 'GET') return { need: [[...ANY_BILL, 'books.registers', 'books.ledger']] };
-    if (m === 'POST') return { need: [[billCreatePerm(b.type)]], backdate: { date: b.date } };
+    if (m === 'POST') return { need: [[billCreatePerm(b.type)]], backdate: { date: b.date, pastOk: PAST_DATE_OK.has(b.type) } };
     const cur = billTypeOf(id);
     if (!cur) return { need: null };                          // route answers "not found"
-    if (m === 'PUT') return { need: [[billModifyPerm(cur.type)], [billModifyPerm(b.type ?? cur.type)]], backdate: { date: b.date, existing: cur.date } };
+    if (m === 'PUT') return { need: [[billModifyPerm(cur.type)], [billModifyPerm(b.type ?? cur.type)]], backdate: { date: b.date, existing: cur.date, pastOk: PAST_DATE_OK.has(b.type ?? cur.type) } };
     if (m === 'DELETE') return { need: [[billModifyPerm(cur.type)], ['feature.delete']] };
   }
 
@@ -318,7 +320,8 @@ export function authMiddleware(req: Request, res: Response, next: NextFunction) 
     res.status(403).json({ error: `Access denied — role ${a.role} needs: ${permLabel(missing[0])}` });
     return;
   }
-  if (backdate?.date && !can(a, 'feature.backdate') && backdate.date !== today() && backdate.date !== backdate.existing) {
+  if (backdate?.date && !can(a, 'feature.backdate') && backdate.date !== today() && backdate.date !== backdate.existing
+    && !(backdate.pastOk && backdate.date < today())) {
     res.status(403).json({ error: `Date change not allowed for role ${a.role} — use today's date` });
     return;
   }

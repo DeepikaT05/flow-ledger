@@ -23,6 +23,8 @@ interface StockAdjRow {
   applied_before_stock: number | null;
   applied_final_stock: number | null;
   remarks: string;
+  mr_id?: number | null;
+  mr_name?: string;
   status: 'Pending' | 'Approved' | 'Rejected';
   requested_by_name: string;
   requested_at: string;
@@ -68,6 +70,9 @@ export async function editStock() {
   let requests: StockAdjRow[] = [];
   let sel = 0;
   let histSel = 0;
+  /** M.R. list for the adjustment box (loaded once); adjOpen stops a second box opening. */
+  let salesmen: { id: number; name: string; area?: string }[] | null = null;
+  let adjOpen = false;
 
   const screen = h('div', { style: 'display:flex;flex-direction:column;height:100%;background:var(--marg-bg);font-family:"Courier New",Consolas,monospace;' });
   const bar = margBar('EDIT STOCK — STOCK ADJUSTMENT REQUEST');
@@ -208,7 +213,7 @@ export async function editStock() {
         <td class="n" style="font-weight:bold;color:${r.adj_qty >= 0 ? '#15803d' : '#b91c1c'};">${esc(signedQty(r.adj_qty))}</td>
         <td class="n" style="font-weight:bold;">${esc(qty(r.requested_final_stock))}</td>
         <td class="n">${r.applied_final_stock == null ? '-' : `<b>${esc(qty(r.applied_final_stock))}</b>`}</td>
-        <td style="white-space:normal;word-break:break-word;">${esc(r.remarks)}</td>
+        <td style="white-space:normal;word-break:break-word;">${esc(r.remarks)}${r.mr_name ? `<div style="font-size:10.5px;color:#1d4ed8;font-weight:bold;">M.R.: ${esc(r.mr_name)}</div>` : ''}</td>
         <td>${esc(r.requested_by_name || '-')}</td>
         <td style="font-size:11.5px;">${esc(r.requested_at || '')}</td>
         <td>${statusBadge(r.status)}</td>
@@ -240,8 +245,8 @@ export async function editStock() {
         view.map((it) => [it.name, itemCodeOf(it), it.pack || '', qty(it.stock), it.unit || '', f2(it.mrp)]));
     } else {
       downloadCsv(`Stock_Adjustment_Requests_${today()}.csv`,
-        ['Request ID', 'Product', 'Code', 'Old Stock', 'Type', 'Adjustment Qty', 'Proposed Final', 'Applied Final', 'Remarks', 'Requested By', 'Requested At', 'Status', 'Action By', 'Action At', 'Admin Remarks'],
-        requests.map((r) => [r.request_code, r.item_name, r.item_code, qty(r.old_stock), r.adj_type, signedQty(r.adj_qty), qty(r.requested_final_stock), r.applied_final_stock ?? '', r.remarks, r.requested_by_name, r.requested_at, r.status, r.action_by_name, r.action_at || '', r.action_remarks]));
+        ['Request ID', 'Product', 'Code', 'Old Stock', 'Type', 'Adjustment Qty', 'Proposed Final', 'Applied Final', 'Remarks', 'M.R.', 'Requested By', 'Requested At', 'Status', 'Action By', 'Action At', 'Admin Remarks'],
+        requests.map((r) => [r.request_code, r.item_name, r.item_code, qty(r.old_stock), r.adj_type, signedQty(r.adj_qty), qty(r.requested_final_stock), r.applied_final_stock ?? '', r.remarks, r.mr_name || '', r.requested_by_name, r.requested_at, r.status, r.action_by_name, r.action_at || '', r.action_remarks]));
     }
   }
 
@@ -257,7 +262,7 @@ export async function editStock() {
       const rows = requests.filter((r) => statusFilter === 'ALL' || r.status === statusFilter);
       const html = `<h2>${esc(coName)}</h2><h3 style="text-align:center">STOCK ADJUSTMENT REQUESTS (${esc(statusFilter)})</h3>
         <table class="grid"><tr><th>Req ID</th><th>Product</th><th>Type</th><th class="n">Old</th><th class="n">Adj</th><th class="n">Proposed</th><th class="n">Applied</th><th>Status</th><th>Remarks</th><th>By</th><th>Date</th></tr>
-        ${rows.map((r) => `<tr><td>${esc(r.request_code)}</td><td>${esc(r.item_name)}</td><td>${esc(r.adj_type)}</td><td class="n">${esc(qty(r.old_stock))}</td><td class="n">${esc(signedQty(r.adj_qty))}</td><td class="n">${esc(qty(r.requested_final_stock))}</td><td class="n">${r.applied_final_stock == null ? '-' : esc(qty(r.applied_final_stock))}</td><td>${esc(r.status)}</td><td>${esc(r.remarks)}</td><td>${esc(r.requested_by_name)}</td><td>${esc(r.requested_at)}</td></tr>`).join('')}</table>`;
+        ${rows.map((r) => `<tr><td>${esc(r.request_code)}</td><td>${esc(r.item_name)}</td><td>${esc(r.adj_type)}</td><td class="n">${esc(qty(r.old_stock))}</td><td class="n">${esc(signedQty(r.adj_qty))}</td><td class="n">${esc(qty(r.requested_final_stock))}</td><td class="n">${r.applied_final_stock == null ? '-' : esc(qty(r.applied_final_stock))}</td><td>${esc(r.status)}</td><td>${esc(r.remarks)}${r.mr_name ? ` (M.R.: ${esc(r.mr_name)})` : ''}</td><td>${esc(r.requested_by_name)}</td><td>${esc(r.requested_at)}</td></tr>`).join('')}</table>`;
       import('./billing.ts').then((m) => m.printHtml(html, 1));
     }
   }
@@ -266,6 +271,11 @@ export async function editStock() {
     const curStock = Math.round(Number(it.stock || 0) * 1000) / 1000;
     const code = itemCodeOf(it);
     const negAllowed = allowsNeg(it);
+    if (adjOpen) return;            // a second Enter while the box is opening
+    adjOpen = true;
+    try {
+    if (!salesmen) salesmen = await api<{ id: number; name: string; area?: string }[]>('/salesmen').catch(() => []);
+    const mrs = salesmen;
 
     await new Promise<void>((resolve) => {
       const p = margPop(`REQUEST STOCK ADJUSTMENT`, '<span><b>Enter</b>-Next/Submit</span><span><b>↑↓/Tab</b>-Move</span><span><b>+/-</b>-Inc/Dec</span><span><b>End/PgDn/F10/Ctrl+W</b>-Submit</span><span><b>Esc</b>-Cancel</span>', '540px');
@@ -290,6 +300,14 @@ export async function editStock() {
           <label style="width:140px;font-weight:bold;color:var(--marg-lbl);">Adjustment Qty :</label>
           <input class="sa-qty" type="text" inputmode="decimal" placeholder="e.g. +5 or -2" autocomplete="off"
             style="flex:1;padding:5px 8px;font:bold 15px 'Courier New',monospace;border:1px solid #64748b;background:#fff;">
+        </div>
+
+        <div style="display:flex;gap:8px;margin-bottom:10px;align-items:center;">
+          <label style="width:140px;font-weight:bold;color:var(--marg-lbl);">M.R. :</label>
+          <select class="sa-mr" style="flex:1;padding:5px 8px;font:bold 13.5px Tahoma,Arial,sans-serif;border:1px solid #64748b;background:#fff;color:#0f172a;-webkit-text-fill-color:#0f172a;">
+            <option value="">-- No M.R. --</option>
+            ${mrs.map((m) => `<option value="${m.id}">${esc(m.name.toUpperCase())}${m.area ? ` (${esc(m.area)})` : ''}</option>`).join('')}
+          </select>
         </div>
 
         <div class="sa-preview" style="background:#f8fafc;border:1px solid #cbd5e1;padding:9px 12px;margin-bottom:10px;display:grid;grid-template-columns:1fr 1fr 1fr;text-align:center;gap:6px;">
@@ -319,6 +337,7 @@ export async function editStock() {
       const decBtn = box.querySelector('button[data-mode="dec"]') as HTMLButtonElement;
       const qtyInp = box.querySelector('.sa-qty') as HTMLInputElement;
       const remInp = box.querySelector('.sa-rem') as HTMLTextAreaElement;
+      const mrSel = box.querySelector('.sa-mr') as HTMLSelectElement;
       const pAdj = box.querySelector('.sa-p-adj') as HTMLElement;
       const pFinal = box.querySelector('.sa-p-final') as HTMLElement;
       const warn = box.querySelector('.sa-warn') as HTMLElement;
@@ -408,7 +427,7 @@ export async function editStock() {
         try {
           const res = await api<{ request_code: string }>('/stock-adjustments', {
             method: 'POST',
-            body: { item_id: it.id, adj_qty: adj, remarks },
+            body: { item_id: it.id, adj_qty: adj, remarks, mr_id: mrSel.value ? Number(mrSel.value) : null },
           });
           toast(`Request ${res.request_code} submitted — Pending SuperAdmin Approval`);
           done();
@@ -424,31 +443,33 @@ export async function editStock() {
       };
       submitBtn.onclick = submit;
 
-      const focusOrder: HTMLElement[] = [incBtn, decBtn, qtyInp, remInp, cancelBtn, submitBtn];
+      const focusOrder: HTMLElement[] = [incBtn, decBtn, qtyInp, mrSel, remInp, cancelBtn, submitBtn];
       p.onKey = (e, k) => {
         const tgt = e.target as HTMLElement;
         if (k === 'Escape') { done(); return true; }
         if (k === 'Ctrl+Enter' || k === 'Ctrl+W' || k === 'Ctrl+S' || k === 'F10' || k === 'End' || k === 'PageDown') {
           if (tgt !== remInp || k !== 'End') { submit(); return true; }
         }
+        if (tgt === mrSel && (k === 'ArrowDown' || k === 'ArrowUp')) return false;   // ↑↓ choose the M.R.
         if (k === '+' && tgt !== remInp) { mode = 'inc'; paintMode(); updatePreview(); return true; }
         if (k === '-' && tgt !== remInp && tgt !== qtyInp) { mode = 'dec'; paintMode(); updatePreview(); return true; }
         if (k === 'Enter') {
           if (tgt === incBtn) { incBtn.click(); return true; }
           if (tgt === decBtn) { decBtn.click(); return true; }
-          if (tgt === qtyInp) { remInp.focus(); return true; }
+          if (tgt === qtyInp) { mrSel.focus(); return true; }
+          if (tgt === mrSel) { remInp.focus(); return true; }
           if (tgt === remInp && !e.shiftKey) { submit(); return true; }
           if (tgt === cancelBtn) { done(); return true; }
           if (tgt === submitBtn) { submit(); return true; }
         }
         if (k === 'ArrowDown') {
-          if (tgt === qtyInp) { remInp.focus(); return true; }
+          if (tgt === qtyInp) { mrSel.focus(); return true; }
           if (tgt === incBtn || tgt === decBtn) { qtyInp.focus(); qtyInp.select(); return true; }
           if (tgt === remInp) { submitBtn.focus(); return true; }
           return true;
         }
         if (k === 'ArrowUp') {
-          if (tgt === remInp) { qtyInp.focus(); qtyInp.select(); return true; }
+          if (tgt === remInp) { mrSel.focus(); return true; }
           if (tgt === submitBtn || tgt === cancelBtn) { remInp.focus(); return true; }
           if (tgt === qtyInp) { (mode === 'inc' ? incBtn : decBtn).focus(); return true; }
           return true;
@@ -465,6 +486,7 @@ export async function editStock() {
       };
       setTimeout(() => qtyInp.focus(), 0);
     });
+    } finally { adjOpen = false; }
   }
 
   btnProducts.onclick = () => { activeTab = 'products'; paintTabs(); };

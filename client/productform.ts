@@ -10,7 +10,7 @@ import { isJewellery } from './jewellery.ts';
 import { printJewelTagWeb, jewelTagSvg, qrSvg, barcode128Svg } from './jeweltag.ts';
 
 type Kind = 'text' | 'num' | 'sel';
-interface Fld { k: string; label: string; kind: Kind; opts?: string[]; dec?: number; w?: string; upper?: boolean; small?: boolean; ro?: boolean; after?: Fld[]; sep?: string }
+interface Fld { k: string; label: string; kind: Kind; opts?: string[]; vals?: string[]; dec?: number; w?: string; upper?: boolean; small?: boolean; ro?: boolean; after?: Fld[]; sep?: string }
 
 const T = (k: string, label: string, o: Partial<Fld> = {}): Fld => ({ k, label, kind: 'text', upper: true, ...o });
 const N = (k: string, label: string, dec = 2, o: Partial<Fld> = {}): Fld => ({ k, label, kind: 'num', dec, ...o });
@@ -18,13 +18,15 @@ const S = (k: string, label: string, opts: string[], w = '58px', o: Partial<Fld>
 const YN = ['Yes', 'No'];
 const NOYES = ['No', 'Yes'];
 
+/** STORE (STORE MASTER) the product is kept in — saved as details.store_id; options filled when the form opens. */
+const STORE_FLD: Fld = { k: 'store_id', label: 'STORE', kind: 'sel', opts: ['MAIN STORE'], vals: ['1'], w: '200px' };
 // Header block: [left, middle, right] per row.
 const TOP: (Fld | null)[][] = [
   [S('status', 'STATUS', ['CONTINUE', 'CLOSE'], '118px'), S('type', 'TYPE', ['NORMAL', 'PROHIBITED'], '88px'), S('hide', 'HIDE', ['YES', 'NO'], '58px')],
   [T('name', 'PRODUCT', { w: '380px' }), null, T('pack', 'PACKING', { w: '200px' })],
   [T('barcode', 'BARCODE', { w: '260px' }), null, T('code', 'CODE', { w: '160px' })],
   [T('unit', 'UNIT', { w: '120px' }), null, S('decimal', 'DECIMAL', NOYES)],
-  [T('fast_search', 'FAST SEARCH', { w: '260px' }), null, null],
+  [T('fast_search', 'FAST SEARCH', { w: '260px' }), null, STORE_FLD],
   [S('color_type', 'COLOR TYPE', ['NORMAL', 'RED', 'BLUE', 'GREEN', 'PURPLE'], '125px'), null, S('item_type', 'ITEM TYPE', ['1 NORMAL', '2 COSTLY ITEMS', '3 8° STORAGE', '4 24° STORAGE'], '148px', { small: true })],
   [S('company_on', 'COMPANY', YN, '58px', { after: [T('company', '', { w: '230px' })] }), null, T('rack', 'RACK NO.', { w: '160px' })],
   [S('salt_on', 'SALT', YN, '58px', { after: [T('salt', '', { w: '230px' })] }), null, T('group', 'GROUP', { w: '200px' })],
@@ -97,11 +99,16 @@ const fmt = (v: unknown, dec: number) => (Number(v) || 0).toFixed(dec);
 export async function productScreen(existing?: Partial<Item> & { details?: string }): Promise<Item | null> {
   const company = await api<{ business_type?: string }>('/company').catch(() => ({} as { business_type?: string }));
   const jewel = isJewellery(company.business_type);
+  const storeList = await api<{ id: number; name: string; status: string }[]>('/stores').catch(() => []);
+  const activeStores = storeList.filter((st) => st.status !== 'Inactive' || String(st.id) === String(JSON.parse(existing?.details || '{}').store_id ?? ''));
+  STORE_FLD.opts = activeStores.length ? activeStores.map((st) => st.name) : ['MAIN STORE'];
+  STORE_FLD.vals = activeStores.length ? activeStores.map((st) => String(st.id)) : ['1'];
   return new Promise((resolve) => {
     const isNew = !existing?.id;
     let det: Record<string, string> = {};
     try { det = JSON.parse(existing?.details || '{}'); } catch { /* bad JSON: start empty */ }
-    const v: Record<string, string> = { ...DEFAULTS, ...(jewel ? JW_DEFAULTS : {}), ...det };
+    const v: Record<string, string> = { ...DEFAULTS, store_id: '1', ...(jewel ? JW_DEFAULTS : {}), ...det };
+    if (!STORE_FLD.vals!.includes(String(v.store_id))) v.store_id = STORE_FLD.vals![0];
     if (jewel && !det.jw_orn_type) {
       v.jw_orn_type = String(v.jw_metal || '').toUpperCase() === 'GOLD' ? 'Ornaments-Gold' : 'Ornaments-Silver';
     }
@@ -132,7 +139,9 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
     const field = (f: Fld): string => {
       const hidden = !cost && (f.k === 'purchase_rate' || f.k === 'cost');
       let el: string;
-      if (f.kind === 'sel') {
+      if (f.kind === 'sel' && f.vals) {
+        el = `<select data-k="${f.k}" style="width:${f.w}">${f.opts!.map((o, i) => `<option value="${esc(f.vals![i])}"${f.vals![i] === String(v[f.k]) ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+      } else if (f.kind === 'sel') {
         el = `<select data-k="${f.k}" style="width:${f.w}">${f.opts!.map((o) => `<option${o === v[f.k] ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
       } else if (f.kind === 'num') {
         el = `<input data-k="${f.k}" class="pf-num" data-dec="${f.dec}" value="${hidden ? '' : fmt(v[f.k], f.dec!)}" autocomplete="off"${f.ro || hidden ? ' readonly tabindex="-1"' : ''}>`;
@@ -181,6 +190,7 @@ export async function productScreen(existing?: Partial<Item> & { details?: strin
         row1('JOB HSN/SA', `${sel('jw_job_hsn_on', YN, '64px')}&nbsp;&nbsp;${txt('jw_job_hsn', '180px')}`),
         row1('JOB SGST', `${sel('jw_job_local', ['Taxable', 'Tax Paid', 'Exempted'], '96px')}&nbsp;<span class="pf-jw-inline">%</span>${numIn('jw_job_sgst', 2, '72px')}<span class="pf-jw-inline">CGST %:</span>${numIn('jw_job_cgst', 2, '72px', true)}<span class="pf-jw-inline">IGST %:</span>${numIn('jw_job_igst', 2, '72px')}`),
         row1('PHOTO', sel('jw_photo', ['No', 'Yes'], '64px')),
+        row1('STORE', `<select data-k="store_id" style="width:200px">${STORE_FLD.opts!.map((o, i) => `<option value="${esc(STORE_FLD.vals![i])}"${STORE_FLD.vals![i] === String(v.store_id) ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>`),
       ].join('');
       p.body.append(jwTop);
     } else {

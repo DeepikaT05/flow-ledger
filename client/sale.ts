@@ -9,6 +9,25 @@ import { creditStatus, creditBadge } from './creditlimit.ts';
 import { canAction, seeCost, canBackdate, session, NO_DATE } from './session.ts';
 import { isJewellery, pickJewelItem, jewelDetail, askPurchaseRef, pickSaleRef, jwFromRef, partyHistory, partyMetal, type JwLine, type JwRef } from './jewellery.ts';
 
+/** A store from STORE MASTER: a sale bills the products kept in that store. */
+export interface StoreRef { id: number; name: string }
+const MAIN_STORE: StoreRef = { id: 1, name: 'MAIN STORE' };
+/** SELECT STORE for a sale: the active stores; picks itself when there is only one. null = Esc. */
+async function pickSaleStore(cur: StoreRef, ask = true): Promise<StoreRef | null> {
+  const list = (await api<{ id: number; name: string; store_type: string; station: string; status: string }[]>('/stores').catch(() => []))
+    .filter((st) => st.status !== 'Inactive');
+  if (list.length <= 1) return list[0] ? { id: list[0].id, name: list[0].name } : MAIN_STORE;
+  if (!ask) return cur;
+  const start = list.findIndex((st) => st.id === cur.id);
+  const r = await popList({
+    title: 'SELECT STORE', rows: start > 0 ? [...list.slice(start), ...list.slice(0, start)] : list,
+    search: (st) => st.name, width: '560px', findLabel: 'Find ? >>',
+    cols: [{ title: 'STORE', get: (st) => st.name }, { title: 'TYPE', get: (st) => st.store_type }, { title: 'STATION', get: (st) => st.station }],
+    foot: '<span><b>Enter</b>-Select</span><span><b>Esc</b>-Keep current</span>',
+  });
+  return r ? { id: r.id, name: r.name } : null;
+}
+
 /** Run `fn` only if the role may do `action`; otherwise say so. */
 function allowed(action: string, what: string): boolean {
   if (canAction(action)) return true;
@@ -56,6 +75,19 @@ const iso = (d: string) => {
   const m = d.match(/^(\d{2})-(\d{2})-(\d{4})$/);
   return m ? `${m[3]}-${m[2]}-${m[1]}` : d;
 };
+/** Typed date → DD-MM-YYYY: accepts 5-12-26, 05/12/2026, 05.12.2026, 051226, 05122026. '' when not a real date. */
+const normDate = (d: string): string => {
+  const s = d.trim();
+  let m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+  if (!m) m = s.match(/^(\d{2})(\d{2})(\d{2}|\d{4})$/);
+  if (!m) return '';
+  const dd = Number(m[1]), mm = Number(m[2]), yy = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+  const dt = new Date(yy, mm - 1, dd);
+  if (dt.getFullYear() !== yy || dt.getMonth() !== mm - 1 || dt.getDate() !== dd) return '';
+  return `${String(dd).padStart(2, '0')}-${String(mm).padStart(2, '0')}-${yy}`;
+};
+/** Purchase / purchase challan may be entered on an earlier date (the supplier's bill comes late) by every role. */
+const PAST_DATE_OK = new Set(['PURCHASE', 'PURCHASE_CHALLAN']);
 const expShort = (e: string) => {
   if (!e) return '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(e)) return `${e.slice(5, 7)}/${e.slice(2, 4)}`;
@@ -241,11 +273,12 @@ async function pickMR(): Promise<Salesman | null> {
   });
 }
 
-/** Item search — STORE:MAIN STORE, with the rate / margin / company detail panel. */
-async function pickProduct(initial: string, isJewel = false): Promise<Item | null> {
-  const rows = await api<Item[]>('/items');
+/** Item search — STORE:<store>, only that store's products, with the rate / margin / company detail panel. */
+async function pickProduct(initial: string, isJewel = false, store?: StoreRef): Promise<Item | null> {
+  const load = () => api<Item[]>(store ? `/items?store_id=${store.id}` : '/items');
+  const rows = await load();
   return popList<Item>({
-    title: 'STORE:MAIN STORE', rows, search: (r) => `${r.name} ${r.company}`, full: true, findLabel: 'Find Name ? >>', initial,
+    title: `STORE:${store?.name ?? 'MAIN STORE'}`, rows, search: (r) => `${r.name} ${r.company}`, full: true, findLabel: 'Find Name ? >>', initial,
     detailCols: 3,
     cols: [
       { title: 'DESCRIPTION', get: (r) => r.name.toUpperCase(), width: '42%' },
@@ -264,8 +297,8 @@ async function pickProduct(initial: string, isJewel = false): Promise<Item | nul
       <div>PurDisc:</div><div>Scheme&nbsp;: 0</div><div>Barcode:</div>`,
     foot: `<span><b>F2</b>-New</span><span><b>F3</b>-Modify</span>${isJewel ? '<span><b>Alt+P</b>-Print Tag</span>' : ''}<span><b>F4</b>-Reg.</span>`,
     onKey: (k, cur, pop) => {
-      if (k === 'F2') { if (!allowed('item.add', 'New Item')) return true; itemForm({ name: initial.toUpperCase() }).then(async (i) => { if (i) pop.setRows(await api('/items')); }); return true; }
-      if (k === 'F3' && cur) { if (!allowed('item.list', 'Edit Item')) return true; itemForm(cur).then(async (i) => { if (i) pop.setRows(await api('/items')); }); return true; }
+      if (k === 'F2') { if (!allowed('item.add', 'New Item')) return true; itemForm({ name: initial.toUpperCase(), ...(store ? { details: JSON.stringify({ store_id: String(store.id) }) } : {}) }).then(async (i) => { if (i) pop.setRows(await load()); }); return true; }
+      if (k === 'F3' && cur) { if (!allowed('item.list', 'Edit Item')) return true; itemForm(cur).then(async (i) => { if (i) pop.setRows(await load()); }); return true; }
       if ((k === 'Alt+P' || k === 'Alt+p') && cur) { import('./jeweltag.ts').then((m) => m.printItemTag(cur)); return true; }
       if (k === 'F4' && cur) { if (allowed('item.register', 'Item Register')) import('./masters.ts').then((m) => m.itemRegister(cur)).catch((e) => toast((e as Error).message, true)); return true; }
       return false;
@@ -444,6 +477,9 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   let freight = 0;
   let otherCharges = 0;
   let manualRoundOff: number | null = null;
+  // STORE: a sale (not a purchase) is billed from one store and lists only that store's products. Alt+S changes it.
+  const storeAware = !isPurchase(type);
+  let store: StoreRef = MAIN_STORE;
 
   const w = openWin(ENTRY_TITLE[type], 'full', '');
   w.el.classList.add('marg');
@@ -461,9 +497,9 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       <div class="mhr-row">
         <span class="mhr-lbl">Entry No</span><span class="mhr-col">:</span>
         <input class="val" data-f="no" size="9">
-        <span class="mhr-pno-lbl">Party No:</span>
-        <input class="val mhr-pno" data-f="pno" autocomplete="off" spellcheck="false">
-        <span class="mhr-dt-lbl">Dt:</span>
+        <span class="mhr-pno-lbl">${PAST_DATE_OK.has(type) ? 'Invoice No:' : 'Party No:'}</span>
+        <input class="val mhr-pno" data-f="pno" autocomplete="off" spellcheck="false"${PAST_DATE_OK.has(type) ? ' placeholder="Supplier Invoice No." title="Supplier\'s Invoice No."' : ''}>
+        <span class="mhr-dt-lbl">${PAST_DATE_OK.has(type) ? 'Inv. Dt:' : 'Dt:'}</span>
         <input class="val date mhr-dt" data-f="pdt" size="10" maxlength="10" autocomplete="off">
         <span class="mhr-type-lbl">Type</span><span class="mhr-col">:</span>
         <div class="mhr-type-wrap"><input class="val" data-f="type" readonly>${!isPurchase(type) ? `<select class="val" data-f="rateType" title="Party Selling Rate (A/B)"><option value="">Default</option><option value="A">Rate A</option><option value="B">Rate B</option></select>` : ''}</div>
@@ -485,7 +521,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     <div style="font-size:12px;padding:1px 8px" class="cal"></div>
     <div class="marg-tools">${TOOLS.map((t) => `<span data-t="${t}" class="${t === 'SAVE' ? 'save' : ''}">${t}</span>`).join('')}</div>
     <div class="marg-invoice">
-      <div><div class="store">Store : <b>MAIN STORE</b></div><div class="sale">${FOOT_LABEL[type]}</div><div style="font-size:13px">Last Bills :</div></div>
+      <div><div class="store"${storeAware ? ' title="Alt+S to change the store" style="cursor:pointer"' : ''}>Store : <b class="store-nm">MAIN STORE</b></div><div class="sale">${FOOT_LABEL[type]}</div><div style="font-size:13px">Last Bills :</div></div>
       <div class="amt">Invoice Value<b class="inv">0.00</b></div>
     </div>`;
   screen.prepend(bar);
@@ -525,10 +561,37 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     reapplyRateType();
   });
   const pnoI = $('[data-f=pno]') as HTMLInputElement | null, pdtI = $('[data-f=pdt]') as HTMLInputElement | null;
-  // "No back-dated entry" roles bill on today's date only (the server checks too).
-  if (!canBackdate()) { dateI.readOnly = true; dateI.title = NO_DATE; }
+  // "No back-dated entry" roles bill on today's date only (the server checks too) —
+  // except a purchase, which may carry an earlier date (never a future one).
+  if (!canBackdate() && !PAST_DATE_OK.has(type)) { dateI.readOnly = true; dateI.title = NO_DATE; }
+  /** Check the typed bill date; false (and a message) when it cannot be used. */
+  const checkDate = (): boolean => {
+    if (dateI.readOnly) return true;
+    const d = normDate(dateI.value);
+    if (!d) { toast('Enter a valid date as DD-MM-YYYY', true); dateI.focus(); dateI.select(); return false; }
+    dateI.value = d;
+    if (!canBackdate() && iso(d) > today()) {
+      toast('Future date not allowed for your role', true);
+      dateI.value = dmy(today()); dateI.focus(); dateI.select(); return false;
+    }
+    return true;
+  };
   const tbody = screen.querySelector('tbody')!;
   const setBar = (t: string) => { (bar.firstElementChild as HTMLElement).textContent = t; };
+  const storeNm = screen.querySelector('.store-nm') as HTMLElement;
+  const setStore = (st: StoreRef) => { store = st; storeNm.textContent = st.name; };
+  /** Alt+S / click on Store: choose the store this sale is billed from. */
+  async function changeStore() {
+    if (!storeAware) return;
+    const back = document.activeElement as HTMLElement | null;
+    const st = await pickSaleStore(store);
+    if (st) { setStore(st); toast(`Store : ${st.name}`); renderRows(); }
+    // renderRows() rebuilds the grid: go back to the product line when the old cell is gone.
+    if (back?.isConnected) back.focus();
+    else if (party) focusCell(Math.max(0, rows.length - 1), 'name');
+    else dateI.focus();
+  }
+  if (storeAware) screen.querySelector('.store')!.addEventListener('click', () => changeStore());
 
   // ---------------------------------------------------------------- painting
   function renderRows() {
@@ -588,7 +651,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       const sum = (f: (j: JwLine) => number) => r2(live.reduce((s, r) => s + (r.jw ? f(r.jw) : 0), 0));
       const w3 = (f: (j: JwLine) => number) => live.reduce((s, r) => s + (r.jw ? f(r.jw) : 0), 0).toFixed(3);
       screen.querySelector('.info1')!.innerHTML = `
-        <div><span class="k">Store</span>: <b>MAIN STORE</b></div>
+        <div><span class="k">Store</span>: <b>${esc(store.name)}</b></div>
         <div><span class="k">Ref.</span>: <b class="jw-ref-cur">${esc(cur?.jw?.ref ?? '')}</b> &nbsp; &nbsp; <span class="k">BOX</span>: <b>${esc(cur?.jw?.tray ?? '')}</b></div>
         <div><span class="k">Chall.</span>: &nbsp; &nbsp; &nbsp; &nbsp; <span class="k">Date</span> :</div>
         <div><span class="k">Gr/Net</span>: <b>${w3((j) => j.gross)}</b> / <b>${w3((j) => j.net)}</b></div>`;
@@ -826,7 +889,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         }
         toast(`Batch barcode ${typed.trim().toUpperCase()} not found`, true);
       }
-      const it = await pickProduct(typed, jewel);
+      const it = await pickProduct(typed, jewel, storeAware ? store : undefined);
       if (!it) { focusCell(rowIdx, 'name'); return; }
       // Purchase / purchase challan / sale return bring stock in: a new batch can be typed here.
       const inward = isPurchase(type) && type !== 'PURCHASE_RETURN' || refEntry;
@@ -892,6 +955,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       walkin_mobile: walkin.mobile, walkin_address: walkin.address,
       ref_no: pnoI?.value.trim().toUpperCase() ?? '', ref_date: pdtI?.value ? iso(pdtI.value) : '', reason: retInfo?.reason ?? '',
       against_bill_id: retInfo?.bill?.id ?? null, calc_type: retInfo?.calc ?? '',
+      store_id: storeAware ? store.id : null,
       payments: payments.map((p) => ({ ledger_id: p.ledger_id, amount: p.amount, remark: p.remark, detail: p.detail })),
       cd_pct: t.cdPct,
       cd_amt: t.cdAmt,
@@ -910,6 +974,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   }
   async function save() {
     if (!party) { toast('Select party first', true); partyStep(); return; }
+    if (!checkDate()) return;
     if (!totals().live.length) { toast('Enter at least one product', true); focusCell(0, 'name'); return; }
     if ((type === 'COUNTER_SALE' || party.group_name === 'Cash-in-hand') && totals().net > 0.005 && pendingAmt() > 0.005) {
       toast(`Full payment (${f2(totals().net)}) is required for Cash bill`, true);
@@ -1552,12 +1617,13 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       });
       return true;
     }
+    if (k === 'Alt+S' && storeAware) { changeStore(); return true; }
     if (k === 'Ctrl+A') { switchType('COUNTER_SALE'); return true; }
     if (k === 'Ctrl+Y') { switchType('PURCHASE_CHALLAN'); return true; }
     if (k === '*') { switchType('SALE_RETURN'); return true; }
 
     // header fields
-    if (t === dateI && k === 'Enter') { dirty = true; party ? noI.focus() : partyStep(); return true; }
+    if (t === dateI && k === 'Enter') { if (!checkDate()) return true; dirty = true; party ? noI.focus() : partyStep(); return true; }
     if (t === nameI && (k === 'Enter' || k.length === 1)) { partyStep(); return true; }
     if (t === noI && k === 'Enter') {
       if (refEntry && pnoI) { if (pdtI && !pdtI.value) pdtI.value = dmy(today()); pnoI.focus(); pnoI.select(); }
@@ -1566,7 +1632,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     }
     if (refEntry && t === pnoI) {
       // MARG jewellery purchase: the supplier's bill no. (Party No) is required.
-      if (k === 'Enter' && jewel && type === 'PURCHASE' && !pnoI.value.trim()) { toast('Party No: Blank Not Allowed', true); return true; }
+      if (k === 'Enter' && jewel && type === 'PURCHASE' && !pnoI.value.trim()) { toast('Invoice No: Blank Not Allowed', true); return true; }
       if (k === 'Enter') { if (pdtI && !pdtI.value) pdtI.value = dmy(today()); pdtI?.focus(); pdtI?.select(); return true; }
     }
     if (refEntry && t === pdtI && k === 'Enter') { if (isRet) returnDetailsStep(); else { renderRows(); focusCell(0, 'name'); } return true; }
@@ -1663,7 +1729,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     return margConfirm('Exit W/o Save');
   };
   w.setFoot('<span><b>Enter</b>-Next</span><span><b>←</b>-Bill No.</span><span><b>Ctrl+W/End/F10</b>-Save</span><span><b>Ctrl+Del</b>-Delete Row</span>' +
-    '<span><b>F2</b>-New Bill</span><span><b>F11</b>-Return Cash</span><span><b>Alt+F10</b>-Profit</span><span><b>Esc</b>-Exit</span>');
+    '<span><b>F2</b>-New Bill</span>' + (storeAware ? '<span><b>Alt+S</b>-Store</span>' : '') + '<span><b>F11</b>-Return Cash</span><span><b>Alt+F10</b>-Profit</span><span><b>Esc</b>-Exit</span>');
   setBar(ENTRY_TITLE[type]);
 
   if (billId) {
@@ -1671,6 +1737,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     dateI.value = dmy(b.date);
     noI.value = b.no;
     saleType = b.sale_type ?? 'LOCAL';
+    if (storeAware && b.store_id) setStore({ id: b.store_id, name: b.store_name || 'MAIN STORE' });
     typeI.value = saleType;
     setParty(await api<Ledger>(`/ledgers/${b.party_id}`));
     walkin = { name: b.walkin_name ?? '', gstin: b.walkin_gstin ?? '', mobile: b.walkin_mobile ?? '', address: b.walkin_address ?? '' };
@@ -1717,6 +1784,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     if (pdtI) pdtI.value = dmy(today());
     noI.value = (await api<{ no: string }>(`/bills/next-no?type=${type}`)).no;
     renderRows();
+    // SELECT STORE first when the company keeps more than one store.
+    if (storeAware) { const st = await pickSaleStore(store); if (st) setStore(st); renderRows(); }
     dateI.focus();
     dateI.select();
   }

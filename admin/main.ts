@@ -657,6 +657,7 @@ interface AdminStockAdj {
   remarks: string;
   status: 'Pending' | 'Approved' | 'Rejected';
   requested_by_name: string;
+  mr_name?: string;
   requested_at: string;
   action_by_name: string;
   action_at: string | null;
@@ -724,7 +725,7 @@ async function stockAdjustView(root: HTMLElement) {
     const rows = all.filter((r) => {
       if (stockAdjFilter !== 'ALL' && r.status !== stockAdjFilter) return false;
       if (!q) return true;
-      return `${r.request_code} ${r.item_name} ${r.item_code} ${r.company_name} ${r.company_code} ${r.requested_by_name} ${r.remarks} ${r.action_remarks}`
+      return `${r.request_code} ${r.item_name} ${r.item_code} ${r.company_name} ${r.company_code} ${r.requested_by_name} ${r.mr_name ?? ''} ${r.remarks} ${r.action_remarks}`
         .toLowerCase().includes(q);
     });
 
@@ -754,6 +755,7 @@ async function stockAdjustView(root: HTMLElement) {
           [h('dt', {}, 'Stock at Request'), h('dd', {}, qtyFmt(r.old_stock))],
           ...(r.status === 'Approved' ? [[h('dt', {}, 'Applied Final Stock'), h('dd', { style: 'font-weight:700;' }, `${qtyFmt(r.applied_before_stock)} → ${qtyFmt(r.applied_final_stock)}`)]] : []),
           [h('dt', {}, 'Requested By'), h('dd', {}, r.requested_by_name || '—')],
+          [h('dt', {}, 'M.R.'), h('dd', {}, r.mr_name || '—')],
           [h('dt', {}, 'Request Date & Time'), h('dd', {}, r.requested_at || '—')],
           [h('dt', {}, 'Remarks / Reason'), h('dd', {}, r.remarks || '—')],
           ...(r.action_by_name ? [[h('dt', {}, r.status === 'Rejected' ? 'Rejected By / Reason' : 'Approved By'), h('dd', {}, `${r.action_by_name}${r.action_at ? ` · ${r.action_at}` : ''}${r.action_remarks ? ` — ${r.action_remarks}` : ''}`)]] : []),
@@ -773,8 +775,8 @@ async function stockAdjustView(root: HTMLElement) {
   root.replaceChildren(
     pageHead('Stock Adjustment Approval', `${pendingCount} pending approval · ${all.length} total stock adjustment requests across all companies.`,
       csvBtn(() => downloadCsv('Stock_Adjustment_Approvals.csv',
-        ['Request ID', 'Company', 'Company Code', 'Product', 'Code/SKU', 'Current Stock', 'Old Stock', 'Type', 'Adjustment Qty', 'Proposed Final', 'Applied Final', 'Requested By', 'Requested At', 'Remarks', 'Status', 'Action By', 'Action At', 'Action Remarks'],
-        all.map((r) => [r.request_code, r.company_name, r.company_code, r.item_name, r.item_code, qtyFmt(r.current_stock), qtyFmt(r.old_stock), r.adj_type, signedFmt(r.adj_qty), qtyFmt(r.requested_final_stock), qtyFmt(r.applied_final_stock), r.requested_by_name, r.requested_at, r.remarks, r.status, r.action_by_name, r.action_at || '', r.action_remarks])))),
+        ['Request ID', 'Company', 'Company Code', 'Product', 'Code/SKU', 'Current Stock', 'Old Stock', 'Type', 'Adjustment Qty', 'Proposed Final', 'Applied Final', 'Requested By', 'M.R.', 'Requested At', 'Remarks', 'Status', 'Action By', 'Action At', 'Action Remarks'],
+        all.map((r) => [r.request_code, r.company_name, r.company_code, r.item_name, r.item_code, qtyFmt(r.current_stock), qtyFmt(r.old_stock), r.adj_type, signedFmt(r.adj_qty), qtyFmt(r.requested_final_stock), qtyFmt(r.applied_final_stock), r.requested_by_name, r.mr_name || '', r.requested_at, r.remarks, r.status, r.action_by_name, r.action_at || '', r.action_remarks])))),
     filterBar,
     h('div', { class: 'toolbar' }, search),
     listWrap,
