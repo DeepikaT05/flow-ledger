@@ -480,6 +480,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   // STORE: a sale (not a purchase) is billed from one store and lists only that store's products. Alt+S changes it.
   const storeAware = !isPurchase(type);
   let store: StoreRef = MAIN_STORE;
+  let storeChosen = false;
 
   const w = openWin(ENTRY_TITLE[type], 'full', '');
   w.el.classList.add('marg');
@@ -585,7 +586,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     if (!storeAware) return;
     const back = document.activeElement as HTMLElement | null;
     const st = await pickSaleStore(store);
-    if (st) { setStore(st); toast(`Store : ${st.name}`); renderRows(); }
+    if (st) { setStore(st); storeChosen = true; toast(`Store : ${st.name}`); renderRows(); }
     // renderRows() rebuilds the grid: go back to the product line when the old cell is gone.
     if (back?.isConnected) back.focus();
     else if (party) focusCell(Math.max(0, rows.length - 1), 'name');
@@ -888,6 +889,14 @@ export async function saleEntry(type = 'SALE', billId?: number) {
           return;
         }
         toast(`Batch barcode ${typed.trim().toUpperCase()} not found`, true);
+      }
+      // Just before the items list opens on a sale, ask SELECT STORE once (Alt+S changes it anytime).
+      if (storeAware && !storeChosen) {
+        const st = await pickSaleStore(store);
+        if (!st) { focusCell(rowIdx, 'name'); return; }
+        setStore(st);
+        storeChosen = true;
+        renderRows();
       }
       const it = await pickProduct(typed, jewel, storeAware ? store : undefined);
       if (!it) { focusCell(rowIdx, 'name'); return; }
@@ -1737,7 +1746,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     dateI.value = dmy(b.date);
     noI.value = b.no;
     saleType = b.sale_type ?? 'LOCAL';
-    if (storeAware && b.store_id) setStore({ id: b.store_id, name: b.store_name || 'MAIN STORE' });
+    if (storeAware && b.store_id) { setStore({ id: b.store_id, name: b.store_name || 'MAIN STORE' }); storeChosen = true; }
+    else if (storeAware) storeChosen = true;
     typeI.value = saleType;
     setParty(await api<Ledger>(`/ledgers/${b.party_id}`));
     walkin = { name: b.walkin_name ?? '', gstin: b.walkin_gstin ?? '', mobile: b.walkin_mobile ?? '', address: b.walkin_address ?? '' };
@@ -1784,8 +1794,6 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     if (pdtI) pdtI.value = dmy(today());
     noI.value = (await api<{ no: string }>(`/bills/next-no?type=${type}`)).no;
     renderRows();
-    // Always ask SELECT STORE before entering items on a new sale (Alt+S changes it anytime).
-    if (storeAware) { const st = await pickSaleStore(store); if (st) setStore(st); renderRows(); }
     dateI.focus();
     dateI.select();
   }
