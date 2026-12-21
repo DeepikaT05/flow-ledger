@@ -12,11 +12,11 @@ import { isJewellery, pickJewelItem, jewelDetail, askPurchaseRef, pickSaleRef, j
 /** A store from STORE MASTER: a sale bills the products kept in that store. */
 export interface StoreRef { id: number; name: string }
 const MAIN_STORE: StoreRef = { id: 1, name: 'MAIN STORE' };
-/** SELECT STORE for a sale: the active stores; picks itself when there is only one. null = Esc. */
+/** SELECT STORE for a sale: always shows active stores (MAIN STORE if none returned). null = Esc. */
 async function pickSaleStore(cur: StoreRef, ask = true): Promise<StoreRef | null> {
-  const list = (await api<{ id: number; name: string; store_type: string; station: string; status: string }[]>('/stores').catch(() => []))
+  const fetched = (await api<{ id: number; name: string; store_type: string; station: string; status: string }[]>('/stores').catch(() => []))
     .filter((st) => st.status !== 'Inactive');
-  if (list.length <= 1) return list[0] ? { id: list[0].id, name: list[0].name } : MAIN_STORE;
+  const list = fetched.length ? fetched : [{ id: MAIN_STORE.id, name: MAIN_STORE.name, store_type: 'STORE', station: '', status: 'Active' }];
   if (!ask) return cur;
   const start = list.findIndex((st) => st.id === cur.id);
   const r = await popList({
@@ -1784,7 +1784,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     if (pdtI) pdtI.value = dmy(today());
     noI.value = (await api<{ no: string }>(`/bills/next-no?type=${type}`)).no;
     renderRows();
-    // SELECT STORE first when the company keeps more than one store.
+    // Always ask SELECT STORE before entering items on a new sale (Alt+S changes it anytime).
     if (storeAware) { const st = await pickSaleStore(store); if (st) setStore(st); renderRows(); }
     dateI.focus();
     dateI.select();
