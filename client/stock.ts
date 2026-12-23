@@ -28,8 +28,8 @@ const margin = (rate: number, cost: number | null) => (cost == null || !seeCost(
 // ------------------------------------------------------------------ SELECT STORE
 /**
  * SELECT STORE + CONTROL BOX: + select one, - unselect one, * select all, / unselect all,
- * Space select/unselect, Enter select & execute (the highlighted store if none is ticked),
- * Esc exit. Typing goes into Find ?.
+ * Space select/unselect, F2 create new store, Enter select & execute (the highlighted store
+ * if none is ticked), Esc exit. Typing goes into Find ?.
  */
 export function selectStore(): Promise<string[] | null> {
   return new Promise(async (resolve) => {
@@ -43,20 +43,44 @@ export function selectStore(): Promise<string[] | null> {
     w.body.innerHTML = `<div class="ss-wrap">
       <div class="ss-ctrl"><div class="bar">CONTROL BOX</div>
         <div>+ &nbsp; - Select One</div><div>- &nbsp; - Unselect One</div><div>* &nbsp; - Select All</div><div>/ &nbsp; - Unselect All</div>
-        <div>S_Bar- Select/Unselect</div><div>&#8629; &nbsp; - Select&amp; Execute</div><div>Esc - Exit</div></div>
+        <div>S_Bar- Select/Unselect</div><div class="ss-new" style="cursor:pointer" title="Create a new store (F2)">F2 &nbsp; - New Store</div><div>&#8629; &nbsp; - Select&amp; Execute</div><div>Esc - Exit</div></div>
       <div class="ss-list"><div class="bar">SELECT STORE</div><div class="rows"></div>
         <div class="find">Find ? &nbsp;<span>[</span><input autocomplete="off"><span>]</span></div></div></div>`;
     const rowsBox = w.body.querySelector('.rows') as HTMLElement;
     const find = w.body.querySelector('.find input') as HTMLInputElement;
+    const newBtn = w.body.querySelector('.ss-new') as HTMLElement;
     const picked = new Set<string>();
     let sel = 0;
+    let creating = false;
     const draw = () => {
       rowsBox.innerHTML = STORES.map((s, i) => `<div data-i="${i}" class="${i === sel ? 'sel' : ''}">${picked.has(s) ? '&#10004; ' : ''}${esc(s)}</div>`).join('');
+      rowsBox.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
       rowsBox.querySelectorAll<HTMLElement>('[data-i]').forEach((el) => {
         el.onclick = () => { sel = Number(el.dataset.i); draw(); find.focus(); };
         el.ondblclick = () => { sel = Number(el.dataset.i); const cur = STORES[sel]; finish(picked.size ? STORES.filter((s) => picked.has(s)) : [cur]); };
       });
     };
+    const createStore = async () => {
+      if (creating) return;
+      if (!canAction('item.list')) { toast('Access denied — your role cannot change masters', true); return; }
+      creating = true;
+      try {
+        const { storeForm } = await import('./storemaster.ts');
+        const name = await storeForm();
+        await refreshStores();
+        if (name) {
+          const i = STORES.findIndex((s) => s.toUpperCase() === name.toUpperCase());
+          if (i >= 0) sel = i;
+          find.value = '';
+        }
+        sel = Math.min(sel, Math.max(0, STORES.length - 1));
+        draw();
+      } finally {
+        creating = false;
+        find.focus();
+      }
+    };
+    newBtn.onclick = () => createStore();
     let done = false;
     const finish = (v: string[] | null) => { if (done) return; done = true; w.close(); resolve(v); };
     find.addEventListener('input', () => {
@@ -74,6 +98,7 @@ export function selectStore(): Promise<string[] | null> {
       if (k === '*') { STORES.forEach((s) => picked.add(s)); draw(); return true; }
       if (k === '/') { picked.clear(); draw(); return true; }
       if (k === 'Space') { if (picked.has(cur)) picked.delete(cur); else picked.add(cur); draw(); return true; }
+      if (k === 'F2') { createStore(); return true; }
       if (k === 'Enter') { finish(picked.size ? STORES.filter((s) => picked.has(s)) : [cur]); return true; }
       if (k === 'Escape') { finish(null); return true; }
       return false;

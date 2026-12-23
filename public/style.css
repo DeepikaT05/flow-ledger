@@ -692,7 +692,7 @@ body.boot #bootfoot { display: flex; justify-content: space-between; align-items
 .ss-ctrl > div:not(.bar) { padding: 2px 24px; }
 .ss-list { background: #e6e6fa; width: 380px; height: 420px; display: flex; flex-direction: column; font-weight: bold; }
 .ss-ctrl .bar, .ss-list .bar { background: var(--marg-bar); color: #fff; font: bold 16px Tahoma, sans-serif; padding: 4px 14px; margin-bottom: 8px; }
-.ss-list .rows { flex: 1; padding: 18px 36px; font-size: 19px; }
+.ss-list .rows { flex: 1; padding: 18px 36px; font-size: 19px; overflow: auto; }
 .ss-list .rows div { padding: 2px 14px; }
 .ss-list .rows div.sel { background: var(--marg-sel); color: #fff; font-weight: bold; }
 .ss-list .find { padding: 10px 34px 20px; display: flex; gap: 6px; font-size: 18px; align-items: center; }

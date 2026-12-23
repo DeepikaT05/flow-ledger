@@ -20,8 +20,8 @@ export async function storeNames(): Promise<string[]> {
   } catch { return ['MAIN STORE']; }
 }
 
-/** NEW STORE / MODIFY STORE box. Resolves true when saved. */
-function storeForm(existing?: Store): Promise<boolean> {
+/** NEW STORE / MODIFY STORE box. Resolves saved store name (uppercase) or null if cancelled. */
+export function storeForm(existing?: Store): Promise<string | null> {
   return new Promise((resolve) => {
     const isNew = !existing;
     const sys = !!existing?.is_system;
@@ -59,7 +59,7 @@ function storeForm(existing?: Store): Promise<boolean> {
     setTimeout(() => { inputs[0]?.focus(); (inputs[0] as HTMLInputElement | undefined)?.select?.(); }, 0);
 
     let done = false;
-    const finish = (ok: boolean) => { if (done) return; done = true; w.close(); resolve(ok); };
+    const finish = (name: string | null) => { if (done) return; done = true; w.close(); resolve(name); };
     const save = async () => {
       const body: Record<string, string> = { ...v };
       w.body.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-k]').forEach((el) => { body[el.dataset.k!] = el.value.trim(); });
@@ -68,12 +68,13 @@ function storeForm(existing?: Store): Promise<boolean> {
       try {
         if (isNew) await api('/stores', { method: 'POST', body });
         else await api(`/stores/${existing!.id}`, { method: 'PUT', body });
-        toast(isNew ? `Store ${body.name.toUpperCase()} created` : 'Store updated');
-        finish(true);
+        const savedName = body.name.toUpperCase();
+        toast(isNew ? `Store ${savedName} created` : 'Store updated');
+        finish(savedName);
       } catch (e) { toast((e as Error).message, true); }
     };
     w.onKey = (e, k) => {
-      if (k === 'Escape') { finish(false); return true; }
+      if (k === 'Escape') { finish(null); return true; }
       if (k === 'Ctrl+W' || k === 'Ctrl+S' || (e.ctrlKey && /^[wWsS]$/.test(e.key))) { save(); return true; }
       if (k === 'Enter') {
         const i = inputs.indexOf(document.activeElement as HTMLInputElement);
