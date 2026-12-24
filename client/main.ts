@@ -245,6 +245,7 @@ function filterTree(items: MenuEntry[]): MenuEntry[] {
  * ticked for (calculator, exit, change user …) follow the normal rule.
  */
 function shortcutAllowed(label: string, action: string): boolean {
+  if (action === 'qr.jewel' && !currentCompanyJewel) return false;
   if (!session() || isSuper()) return true;
   const leaves = action ? leavesForAction(action) : leavesForLabel(label);
   if (!leaves.length) return !!action && canAction(action);

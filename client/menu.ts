@@ -845,7 +845,7 @@ export const MENU: MenuItem[] = [
   {
     label: 'QR', hot: 'Q', children: [
       { label: 'Saved QR Codes (All Items)', hot: 'S', action: 'qr.list' },
-      { label: 'Jewellery QR Tags (GW · LESS · NW · MKG)', hot: 'J', action: 'qr.jewel' },
+      { label: 'Jewellery QR Tags (GW · LESS · NW · MKG)', hot: 'J', action: 'qr.jewel', jewel: true },
       '-',
       { label: 'Print QR Tag / Barcode', hot: 'P', action: 'qr.print' },
     ],
