@@ -9,6 +9,7 @@ import { initRestaurant, hasVouchers, RESTAURANT_BUSINESS, RESTAURANT_STYLE } fr
 import { companyZip, allCompaniesZip } from './exportzip.ts';
 import type { CompanyRow } from './db.ts';
 import { authMiddleware, registerAuthRoutes, maskCost, authOf, can, bindCompany, setSessionCompany, setSessionYear, canOpenCompany } from './auth.ts';
+import { resolveBillType } from '../shared/gst.ts';
 
 const app = express();
 app.use('/api/print-tags', express.json({ limit: '25mb' }));   // tag bitmaps (before the 100 kb default)
@@ -1435,9 +1436,12 @@ function saveBill(body: BillIn, id?: number, after?: (billId: number) => void) {
   }
   return tx(() => {
     const no = body.no?.trim() || nextNo('bills', body.type, BILL_PREFIX[body.type]);
+    const partyGst = db.prepare('SELECT state, gstin, details FROM ledgers WHERE id=?').get(body.party_id) as { state?: string; gstin?: string; details?: string } | undefined;
+    const coGst = db.prepare('SELECT state, gstin FROM company WHERE id=1').get() as { state?: string; gstin?: string } | undefined;
+    const resolvedSaleType = resolveBillType(partyGst, coGst);
     const args = [body.type, no, body.date, body.party_id, body.mode === 'CASH' ? 'CASH' : 'CREDIT',
       c.gross, c.discount, c.taxable, c.tax, c.old_metal, c.cd_pct, c.cd_amt, c.freight, c.other_charges, c.round_off, c.net, body.narration ?? '',
-      body.mr_id ?? null, body.sale_type === 'CENTRAL' ? 'CENTRAL' : 'LOCAL',
+      body.mr_id ?? null, resolvedSaleType,
       body.walkin_name ?? '', body.walkin_gstin ?? '', body.walkin_mobile ?? '', body.walkin_address ?? '',
       body.ref_no ?? '', body.ref_date ?? '', body.reason ?? '', body.against_bill_id || null, body.calc_type ?? '',
       Number(body.store_id) > 0 ? Number(body.store_id) : null] as SQLInputValue[];
