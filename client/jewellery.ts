@@ -572,7 +572,7 @@ export async function askPurchaseRef(item: Item, current = '', taken: string[] =
  * GROSS_WT, NET_WT, PURE_WT, and the piece's metal / stone / making / cost and supplier below.
  * null = Esc (sell without a tag); undefined = the item has no tags.
  */
-export async function pickSaleRef(item: Item): Promise<JwRef | null | undefined> {
+export async function pickSaleRef(item: Item, escLabel = 'Without Barcode'): Promise<JwRef | null | undefined> {
   const refs = await api<JwRef[]>(`/items/${item.id}/jewel-refs`);
   if (!refs.length) return undefined;
   const jwOf = (r?: JwRef): Partial<JwLine> => { try { return r?.jw ? JSON.parse(r.jw) : {}; } catch { return {}; } };
@@ -603,7 +603,7 @@ export async function pickSaleRef(item: Item): Promise<JwRef | null | undefined>
         <div>Sale &nbsp;&nbsp;: <b>${sale ? f2(sale) : ''}</b></div><div></div><div>Pcs/Set: <b>${r.sets}</b></div>
         <div>Margin : <b>${seeCost() ? (cost && sale ? `${(((sale - cost) / cost) * 100).toFixed(2)}%` : '') : '****'}</b></div><div></div><div>Barcode: <b>${esc(r.ref)}</b></div>`;
     },
-    foot: '<span><b>Enter</b>-Select</span><span><b>Shift+?</b>-Find</span><span><b>Esc</b>-Without Barcode</span>',
+    foot: `<span><b>Enter</b>-Select</span><span><b>Shift+?</b>-Find</span><span><b>Esc</b>-${escLabel}</span>`,
   });
   return picked ?? null;
 }
