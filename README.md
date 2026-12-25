@@ -40,7 +40,13 @@ Set `PORT` / `ADMIN_PORT` to change the ports. Other scripts: `npm run build` (f
 
 On the first run the server creates the `data/` folder with a demo company, **TAMRAKAR AGROTECH**, including sample ledgers and about 30 agro products. `data/` is git-ignored: it holds password hashes and business data, so it never goes into the repository.
 
-**Default users:** `NK` / `marg` (SUPERADMIN), `ADMIN` / `admin` (ADMIN) and `USER` / `user` (USER). **Change these passwords straight away.**
+**Initial accounts (first run only):** There are no hardcoded passwords in the code.
+- If `SUPERADMIN_PASS` is set when the database has no users yet, the initial SuperAdmin account (`SUPERADMIN_USER`, default `NK`) uses that password.
+- If `SUPERADMIN_PASS` is not set, the server generates a separate strong random password for each initial account (`SUPERADMIN`, `ADMIN`, and `USER`) and prints them **once** in the server console.
+- Note: Flow Ledger does **not** automatically load a `.env` file (`.env.example` is for reference). Pass environment variables via your shell, process manager (PM2/systemd), or hosting panel:
+  - Linux/macOS: `SUPERADMIN_USER=NK SUPERADMIN_PASS="your-strong-password" npm start`
+  - Windows PowerShell: `$env:SUPERADMIN_USER="NK"; $env:SUPERADMIN_PASS="your-strong-password"; npm start`
+- **Existing installations:** Setting or changing `SUPERADMIN_PASS` does **not** change existing users' passwords. Always change passwords from inside the app (**Masters → Passwords & Powers → Operator's** or **Admin Panel → Users → Reset password**). Old default passwords from earlier git history are compromised and must be changed immediately. If an existing user signs in with an old default password, the server logs a warning (with the user name only).
 
 ## Project structure
 ```

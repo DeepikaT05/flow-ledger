@@ -592,6 +592,30 @@ export function checkPassword(password: string, salt: string, hash: string) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+/**
+ * Salted scrypt hashes of the removed legacy default passwords (no plain-text stored).
+ * Because every row in `users` uses its own random salt, these cannot be matched against
+ * stored user hashes offline without knowing the plain-text — they are checked via
+ * checkPassword() whenever a user signs in (and if SUPERADMIN_PASS is passed on first run).
+ */
+const LEGACY_DEFAULT_PASSWORD_HASHES: readonly { salt: string; hash: string }[] = [
+  { salt: 'bba5965aa0676c0d3b5d048accbe7d3e', hash: '1d23d0366b4be17942621939d7ada8e82e946924ff71d73238086db64af061f235994e60ff763f45f1ad03992284dc4480bb498203b48d893cb5048ece215c54' },
+  { salt: '7b93c580b63412bc7c6845ce79f916dc', hash: '9138d5995fa4ddbe4a81902ece9a3a06d7616718798c78afb300383c91faa9b593b6c4bddcbb3083e9a3d12cbb5877e6a5d955e448a98579096398507d436256' },
+  { salt: 'e888a5b63d5cc85c2699fba9b3b7481e', hash: 'e42c7c2d7426878d3f914460db76c57c1f60859f06962ef1302aef05638d5ba57d51f8759a647ecaa9dae44a597cab6ae610ccc51f7c513f340af6527d2bd4a1' },
+];
+
+export function isLegacyDefaultPassword(password: string): boolean {
+  return LEGACY_DEFAULT_PASSWORD_HASHES.some((h) => checkPassword(password, h.salt, h.hash));
+}
+
+function generateInitialPassword(): string {
+  return randomBytes(12).toString('base64url'); // 16 URL-safe chars (~96 bits of entropy)
+}
+
+function warnLegacyDefaultPassword(userName: string) {
+  console.warn(`[SECURITY WARNING] User "${userName}" is still using an old publicly-leaked default password. Change it immediately inside the app (Masters -> Passwords & Powers -> Operator's / Change Software Password, or Admin Panel).`);
+}
+
 function seedSystem() {
   if (!sysDb.prepare('SELECT 1 FROM roles').get()) {
     const ins = sysDb.prepare('INSERT INTO roles (name,is_super,perms) VALUES (?,?,?)');
@@ -604,14 +628,22 @@ function seedSystem() {
   for (const r of old) setPerms.run(r.is_super ? '[]' : JSON.stringify(menuPermsFromFeatures(JSON.parse(r.perms) as string[])), r.id);   // SuperAdmin needs no list
 
   const roleId = (n: string) => (sysDb.prepare('SELECT id FROM roles WHERE name=?').get(n) as { id: number }).id;
-  if (!sysDb.prepare('SELECT 1 FROM users').get()) {
+  const created: { name: string; role: string; password: string }[] = [];
+  const hadUsers = !!sysDb.prepare('SELECT 1 FROM users LIMIT 1').get();
+  if (!hadUsers) {
     const ins = sysDb.prepare('INSERT INTO users (name,salt,hash,is_admin,role_id) VALUES (?,?,?,?,?)');
     const saUser = (process.env.SUPERADMIN_USER || 'NK').trim().toUpperCase();
-    const saPass = process.env.SUPERADMIN_PASS || 'marg';
+    const envSaPass = process.env.SUPERADMIN_PASS;
+    const saPass = envSaPass && envSaPass.length > 0 ? envSaPass : generateInitialPassword();
+    if (envSaPass && isLegacyDefaultPassword(envSaPass)) warnLegacyDefaultPassword(saUser);
     const sa = hashPassword(saPass);
     ins.run(saUser, sa.salt, sa.hash, 1, roleId('SUPERADMIN'));
-    const admin = hashPassword('admin');
+    if (!envSaPass) created.push({ name: saUser, role: 'SUPERADMIN', password: saPass });
+
+    const adminPass = generateInitialPassword();
+    const admin = hashPassword(adminPass);
     ins.run('ADMIN', admin.salt, admin.hash, 1, roleId('ADMIN'));
+    created.push({ name: 'ADMIN', role: 'ADMIN', password: adminPass });
   }
   // USER role: the short My Menu bar. It gets the menu items that open the same screens
   // as My Menu, so SuperAdmin can still untick any of them in Roles & Permissions.
@@ -622,9 +654,25 @@ function seedSystem() {
     const perms = [...new Set(actions.flatMap((a) => leavesForAction(a).slice(0, 1).map((l) => l.key)))];
     sysDb.prepare("INSERT INTO roles (name,is_super,perms,menu_perms) VALUES ('USER',0,?,1)").run(JSON.stringify(perms));
     if (!sysDb.prepare("SELECT 1 FROM users WHERE name='USER'").get()) {
-      const u = hashPassword('user');
+      const userPass = generateInitialPassword();
+      const u = hashPassword(userPass);
       sysDb.prepare('INSERT INTO users (name,salt,hash,is_admin,role_id) VALUES (?,?,?,0,?)').run('USER', u.salt, u.hash, roleId('USER'));
+      created.push({ name: 'USER', role: 'USER', password: userPass });
     }
+  }
+  if (created.length) {
+    console.log('');
+    console.log('===================================================================');
+    console.log(' Flow Ledger — First-run generated passwords (shown ONCE only)');
+    console.log(' Save these safely and change them after signing in:');
+    for (const u of created) {
+      console.log(`   User: ${u.name.padEnd(10)} Role: ${u.role.padEnd(12)} Password: ${u.password}`);
+    }
+    console.log('===================================================================');
+    console.log('');
+  }
+  if (hadUsers) {
+    console.log('[SECURITY] Existing users detected. Passwords are stored with per-user random salts, so legacy default passwords will be flagged on login if any account still uses one.');
   }
   // One-time fixes to stored data, each run once (so a later untick by SuperAdmin sticks).
   sysDb.exec('CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY)');

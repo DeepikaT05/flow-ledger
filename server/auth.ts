@@ -4,7 +4,7 @@
 // SuperAdmin makes to a role applies immediately — no re-login needed.
 import type { Express, Request, Response, NextFunction } from 'express';
 import { randomBytes } from 'node:crypto';
-import { db, sysDb, hashPassword, checkPassword, useCompany, companyRow } from './db.ts';
+import { db, sysDb, hashPassword, checkPassword, isLegacyDefaultPassword, useCompany, companyRow } from './db.ts';
 import {
   PERMS, PERM_KEYS, SUPER, ANY_VOUCHER, ANY_BILL,
   billCreatePerm, billModifyPerm, voucherPerm,
@@ -365,10 +365,13 @@ export function registerAuthRoutes(app: Express, h: (fn: H) => (req: Request, re
   app.post('/api/login', h((req, res) => {
     const { name, password, platform } = req.body ?? {};
     const u = sysDb.prepare('SELECT * FROM users WHERE name=?').get(String(name ?? '')) as
-      { id: number; salt: string; hash: string; access_type?: string } | undefined;
+      { id: number; name: string; salt: string; hash: string; access_type?: string } | undefined;
     if (!u || !checkPassword(String(password ?? ''), u.salt, u.hash)) {
       res.status(401).json({ error: 'Invalid User Name or Password' });
       return;
+    }
+    if (isLegacyDefaultPassword(String(password ?? ''))) {
+      console.warn(`[SECURITY WARNING] User "${u.name}" signed in with an old publicly-leaked default password. Change it immediately.`);
     }
     const accessType = u.access_type || 'BOTH';
     if (platform === 'app' && accessType === 'WEB') {

@@ -14,8 +14,8 @@ import { useAuth } from '../context/AuthContext';
 
 export const LoginScreen: React.FC = () => {
   const { login, isLoading } = useAuth();
-  const [username, setUsername] = useState('NK');
-  const [password, setPassword] = useState('marg');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
 
   const handleLogin = async () => {
     if (!username.trim() || !password) {

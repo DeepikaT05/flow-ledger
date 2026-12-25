@@ -19,6 +19,7 @@ mobile/.expo/
 # Environment and secrets
 .env
 .env.*
+!.env.example
 
 # Logs
 *.log
