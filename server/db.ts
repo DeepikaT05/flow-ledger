@@ -743,6 +743,48 @@ export function previewNextLedgerCodes(companyId: number): { company_id: number;
  * Allocates the next 4-digit ledger_code from company_ledger_sequences in sysDb,
  * computes the 7-digit unique_ledger_code, and commits both DBs together (rolling back both on failure).
  */
+const txDepth = new WeakMap<DatabaseSync, number>();
+
+/** True if `d` currently has an open SQLite transaction — works on ALL Node 22.x (22.14 lacks `isTransaction`). */
+function inTx(d: DatabaseSync): boolean {
+  return (txDepth.get(d) ?? 0) > 0 || d.isTransaction === true;
+}
+
+/** Run `fn` inside a transaction on `d`, using a SAVEPOINT when already inside one. */
+function runInDbTx<T>(d: DatabaseSync, spName: string, fn: () => T): T {
+  const depth = txDepth.get(d) ?? 0;
+  const nested = inTx(d);
+  if (nested) {
+    d.exec(`SAVEPOINT ${spName}`);
+    txDepth.set(d, depth + 1);
+    try {
+      const r = fn();
+      d.exec(`RELEASE SAVEPOINT ${spName}`);
+      return r;
+    } catch (e) {
+      try {
+        d.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
+        d.exec(`RELEASE SAVEPOINT ${spName}`);
+      } catch { /* preserve original error */ }
+      throw e;
+    } finally {
+      txDepth.set(d, depth);
+    }
+  }
+  d.exec('BEGIN IMMEDIATE');
+  txDepth.set(d, 1);
+  try {
+    const r = fn();
+    d.exec('COMMIT');
+    return r;
+  } catch (e) {
+    try { d.exec('ROLLBACK'); } catch { /* preserve original error */ }
+    throw e;
+  } finally {
+    txDepth.set(d, 0);
+  }
+}
+
 let ledgerSpSeq = 0;
 
 export function createLedgerAtomic<T>(
@@ -756,21 +798,8 @@ export function createLedgerAtomic<T>(
   if (!/^[1-9]\d{2}$/.test(company_code)) throw new Error('Company code is missing or invalid');
 
   const sameDb = targetDb === sysDb;
-  const sysWasTx = sysDb.isTransaction;
-  const targetWasTx = !sameDb && targetDb.isTransaction;
   const seq = ++ledgerSpSeq;
-  const sysSp = `sp_lsys_${seq}`;
-  const tgtSp = `sp_ltgt_${seq}`;
-
-  if (sysWasTx) sysDb.exec(`SAVEPOINT ${sysSp}`);
-  else sysDb.exec('BEGIN IMMEDIATE');
-  let targetStarted = false;
-  try {
-    if (!sameDb) {
-      if (targetWasTx) targetDb.exec(`SAVEPOINT ${tgtSp}`);
-      else targetDb.exec('BEGIN IMMEDIATE');
-      targetStarted = true;
-    }
+  const execWork = () => {
     sysDb.prepare('INSERT OR IGNORE INTO company_ledger_sequences (company_id, next_ledger_num) VALUES (?, 1001)').run(companyId);
     const seqRow = sysDb.prepare('UPDATE company_ledger_sequences SET next_ledger_num = next_ledger_num + 1 WHERE company_id=? RETURNING next_ledger_num - 1 AS seq').get(companyId) as { seq: number };
     const ledger_code = String(seqRow.seq).padStart(4, '0');
@@ -778,34 +807,10 @@ export function createLedgerAtomic<T>(
     const unique_ledger_code = `${company_code}${ledger_code}`;
     const codes = { company_id: companyId, company_code, ledger_code, unique_ledger_code };
     const result = fn(codes);
-    if (!sameDb) {
-      if (targetWasTx) targetDb.exec(`RELEASE SAVEPOINT ${tgtSp}`);
-      else targetDb.exec('COMMIT');
-    }
-    if (sysWasTx) sysDb.exec(`RELEASE SAVEPOINT ${sysSp}`);
-    else sysDb.exec('COMMIT');
     return { result, codes };
-  } catch (e) {
-    if (!sameDb && targetStarted) {
-      try {
-        if (targetWasTx) {
-          targetDb.exec(`ROLLBACK TO SAVEPOINT ${tgtSp}`);
-          targetDb.exec(`RELEASE SAVEPOINT ${tgtSp}`);
-        } else if (targetDb.isTransaction) {
-          targetDb.exec('ROLLBACK');
-        }
-      } catch { /* preserve original error */ }
-    }
-    try {
-      if (sysWasTx) {
-        sysDb.exec(`ROLLBACK TO SAVEPOINT ${sysSp}`);
-        sysDb.exec(`RELEASE SAVEPOINT ${sysSp}`);
-      } else if (sysDb.isTransaction) {
-        sysDb.exec('ROLLBACK');
-      }
-    } catch { /* preserve original error */ }
-    throw e;
-  }
+  };
+  return runInDbTx(sysDb, `sp_lsys_${seq}`, () =>
+    sameDb ? execWork() : runInDbTx(targetDb, `sp_ltgt_${seq}`, execWork));
 }
 
 /** Safe, idempotent migration: assigns 3-digit company_code & 4-digit/7-digit ledger codes to any legacy records. */
@@ -828,17 +833,7 @@ export function migrateCompanyAndLedgerCodes(targetCompanyId?: number): { compan
     const d = companyDb(c);
     ensureLedgerConstraints(d);
     const sameDb = d === sysDb;
-    const sysWasTx = sysDb.isTransaction;
-    const dWasTx = !sameDb && d.isTransaction;
-    if (sysWasTx) sysDb.exec('SAVEPOINT sp_mig_sys');
-    else sysDb.exec('BEGIN IMMEDIATE');
-    let dStarted = false;
-    try {
-      if (!sameDb) {
-        if (dWasTx) d.exec('SAVEPOINT sp_mig_d');
-        else d.exec('BEGIN IMMEDIATE');
-        dStarted = true;
-      }
+    const migrateOne = () => {
       const existingMaxRow = d.prepare(`
         SELECT MAX(CAST(ledger_code AS INTEGER)) AS m
         FROM ledgers
@@ -864,26 +859,10 @@ export function migrateCompanyAndLedgerCodes(targetCompanyId?: number): { compan
 
       sysDb.prepare('INSERT INTO company_ledger_sequences (company_id, next_ledger_num) VALUES (?, ?) ON CONFLICT(company_id) DO UPDATE SET next_ledger_num = MAX(next_ledger_num, excluded.next_ledger_num)')
         .run(c.id, nextNum);
-
-      if (!sameDb) {
-        if (dWasTx) d.exec('RELEASE SAVEPOINT sp_mig_d');
-        else d.exec('COMMIT');
-      }
-      if (sysWasTx) sysDb.exec('RELEASE SAVEPOINT sp_mig_sys');
-      else sysDb.exec('COMMIT');
-    } catch (e) {
-      if (!sameDb && dStarted) {
-        try {
-          if (dWasTx) { d.exec('ROLLBACK TO SAVEPOINT sp_mig_d'); d.exec('RELEASE SAVEPOINT sp_mig_d'); }
-          else if (d.isTransaction) d.exec('ROLLBACK');
-        } catch { /* ignore */ }
-      }
-      try {
-        if (sysWasTx) { sysDb.exec('ROLLBACK TO SAVEPOINT sp_mig_sys'); sysDb.exec('RELEASE SAVEPOINT sp_mig_sys'); }
-        else if (sysDb.isTransaction) sysDb.exec('ROLLBACK');
-      } catch { /* ignore */ }
-      throw e;
-    }
+    };
+    const migSeq = ++ledgerSpSeq;
+    runInDbTx(sysDb, `sp_migs_${migSeq}`, () =>
+      sameDb ? migrateOne() : runInDbTx(d, `sp_migd_${migSeq}`, migrateOne));
   }
   return { companiesUpdated, ledgersUpdated };
 }
@@ -915,47 +894,9 @@ export function activeCompanyId(): number {
 
 export type Row = Record<string, unknown>;
 
-const txDepth = new WeakMap<DatabaseSync, number>();
-
 export function tx<T>(fn: () => T): T {
-  const target = db;
-  const depth = txDepth.get(target) ?? 0;
-  if (depth === 0) {
-    // Recover if a prior request left a dangling transaction open on this connection.
-    if (target.isTransaction) {
-      try { target.exec('ROLLBACK'); } catch { /* ignore */ }
-    }
-    target.exec('BEGIN IMMEDIATE');
-    txDepth.set(target, 1);
-    try {
-      const r = fn();
-      target.exec('COMMIT');
-      return r;
-    } catch (e) {
-      if (target.isTransaction) {
-        try { target.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      }
-      throw e;
-    } finally {
-      txDepth.set(target, 0);
-    }
-  }
-  const sp = `sp_${depth}`;
-  target.exec(`SAVEPOINT ${sp}`);
-  txDepth.set(target, depth + 1);
-  try {
-    const r = fn();
-    target.exec(`RELEASE SAVEPOINT ${sp}`);
-    return r;
-  } catch (e) {
-    try {
-      target.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
-      target.exec(`RELEASE SAVEPOINT ${sp}`);
-    } catch { /* preserve original error */ }
-    throw e;
-  } finally {
-    txDepth.set(target, depth);
-  }
+  const depth = txDepth.get(db) ?? 0;
+  return runInDbTx(db, `sp_${depth}`, fn);
 }
 
 export function sysLedger(name: string): number {
