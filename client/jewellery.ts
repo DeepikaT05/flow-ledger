@@ -515,10 +515,12 @@ const refPrefix = (it: Item & { details?: string }) => {
 };
 
 /**
- * PURCHASE: Ref. of the piece / lot being bought. Shows the item's AVAILABLE STOCKS (Refs still
- * in stock) and the next Ref. (LO001137) ready in the Ref. box; a blank Ref. is not allowed.
+ * PURCHASE / SALE RETURN: Ref. of the piece / lot being bought or returned. Shows the item's
+ * AVAILABLE STOCKS (Refs still in stock) and the next Ref. (LO001137) ready in the Ref. box;
+ * user can keep it or manually type any Ref. No. Blank Ref. is not allowed.
+ * On `allowExisting` (Sale Return), typing an existing Ref. No. is allowed (with a soft note).
  */
-export async function askPurchaseRef(item: Item, current = '', taken: string[] = []): Promise<string | null> {
+export async function askPurchaseRef(item: Item, current = '', taken: string[] = [], allowExisting = false): Promise<string | null> {
   const [refs, next] = await Promise.all([
     api<JwRef[]>(`/items/${item.id}/jewel-refs`),
     current ? Promise.resolve({ ref: current }) : api<{ ref: string }>(`/jewel/next-ref?prefix=${encodeURIComponent(refPrefix(item))}`),
@@ -547,7 +549,7 @@ export async function askPurchaseRef(item: Item, current = '', taken: string[] =
       if (k === 'Enter') {
         const v = inp.value.trim().toUpperCase();
         if (!v) { msg.textContent = 'Blank Not Allowed'; inp.focus(); return true; }
-        if (refs.some((r) => r.ref.toUpperCase() === v) && v !== current.toUpperCase()) { msg.textContent = `Ref. ${v} is already in stock - give a new Ref.`; inp.select(); return true; }
+        if (!allowExisting && refs.some((r) => r.ref.toUpperCase() === v) && v !== current.toUpperCase()) { msg.textContent = `Ref. ${v} is already in stock - give a new Ref.`; inp.select(); return true; }
         finish(v);
         return true;
       }

@@ -1408,8 +1408,9 @@ function saveBill(body: BillIn, id?: number, after?: (billId: number) => void) {
       const paidOnBill = r2((body.payments ?? []).reduce((s, p) => s + num(p.amount), 0));
       let oldExposure = 0;
       if (id) {
-        const oldB = db.prepare('SELECT net, mode FROM bills WHERE id=?').get(id) as { net: number; mode: string } | undefined;
-        if (oldB && oldB.mode !== 'CASH') {
+        const oldB = db.prepare('SELECT party_id, net, mode FROM bills WHERE id=?').get(id) as { party_id: number; net: number; mode: string } | undefined;
+        // Only subtract the old bill's balance when editing the SAME party (if party changed, the new party takes the full amount).
+        if (oldB && oldB.party_id === body.party_id && oldB.mode !== 'CASH') {
           const oldPaid = (db.prepare('SELECT COALESCE(SUM(amount),0) AS s FROM bill_payments WHERE bill_id=?').get(id) as { s: number }).s;
           oldExposure = r2(oldB.net - oldPaid);
         }

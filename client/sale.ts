@@ -464,6 +464,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   let mr: Salesman | null = null;
   let payments: Payment[] = [];
   let editing = billId;
+  let origPartyId: number | null = null;
   let dirty = false;
   let saleType = 'LOCAL';
   // SALE RETURN: Party No. / Dt (the customer's slip) and the BILL DETAILS answers.
@@ -494,7 +495,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     <div class="marg-head marg-head-ref">
       <div class="mhr-row">
         <span class="mhr-lbl">Name</span><span class="mhr-col">:</span>
-        <input class="val mhr-name" data-f="name" readonly>
+        <input class="val mhr-name" data-f="name" readonly style="cursor:pointer" title="Click or press F4 / Enter to change Party">
         <span class="mhr-lbl mhr-date-lbl">Date</span><span class="mhr-col">:</span>
         <input class="val date" data-f="date" size="10" maxlength="10" autocomplete="off">
       </div>
@@ -511,7 +512,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       </div>
     </div>` : `
     <div class="marg-head">
-      <label>Name</label><input class="val" data-f="name" readonly>
+      <label>Name</label><input class="val" data-f="name" readonly style="cursor:pointer" title="Click or press F4 / Enter to change Party">
       <label>Date</label><input class="val date" data-f="date" size="10" maxlength="10" autocomplete="off">
       <label>Bill No.</label><div><input class="val" data-f="no" size="10"> <span style="color:var(--marg-lbl)">M.R.:</span> <input class="val" data-f="mr" readonly size="10"></div>
       <label>Type</label><div style="display:flex;gap:6px;align-items:center;"><input class="val" data-f="type" readonly style="flex:1;min-width:75px;">${!isPurchase(type) ? `<select class="val" data-f="rateType" title="Party Selling Rate (A/B)" style="width:92px;font-weight:700;"><option value="">Default</option><option value="A">Rate A</option><option value="B">Rate B</option></select>` : ''}</div>
@@ -533,6 +534,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
 
   const $ = (s: string) => screen.querySelector(s) as HTMLInputElement;
   const nameI = $('[data-f=name]'), dateI = $('[data-f=date]'), noI = $('[data-f=no]'), mrI = $('[data-f=mr]'), typeI = $('[data-f=type]');
+  nameI.addEventListener('click', () => { partyStep(); });
   const rateTypeI = screen.querySelector('[data-f=rateType]') as HTMLSelectElement | null;
   let billRateType: '' | 'A' | 'B' = '';
   const itemRateFor = (it: Item, fallback?: number): number => {
@@ -701,7 +703,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       <div class="kv"><span class="k">MRP Value :</span><b>${f2(mrpValue)}</b></div>
       <div class="kv"><span class="k">Amount :</span><b>${f2(net)}</b></div>
       <div class="kv"><span class="k">Balance :</span><b>${party ? f2(Math.abs(party.balance + (PARTY_DR.has(type) ? net : -net))) : '0.00'}</b></div>
-      <div class="kv"><span class="k">Cr.Limit :</span><b>${party?.credit_limit ? f2(party.credit_limit) : '0.00'}</b>${party && (type === 'SALE' || type === 'SALE_CHALLAN') ? creditBadge(creditStatus(party, editing ? 0 : net)) : ''}</div>`;
+      <div class="kv"><span class="k">Cr.Limit :</span><b>${party?.credit_limit ? f2(party.credit_limit) : '0.00'}</b>${party && (type === 'SALE' || type === 'SALE_CHALLAN') ? creditBadge(creditStatus(party, editing && party.id === origPartyId ? 0 : net)) : ''}</div>`;
     screen.querySelector('.info3')!.innerHTML = `
       <div class="kv"><span class="k">VALUE OF GOODS</span><b>${f2(taxable)}</b></div>
       <div class="kv"><span class="k">DISCOUNT</span><b>${f2(gross - taxable)}</b></div>
@@ -766,6 +768,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       if (l.group_name === 'Cash-in-hand') {
         const wk = await partyDetail(company, walkin);
         if (wk) walkin = wk;
+      } else {
+        walkin = { name: '', gstin: '', mobile: '', address: '' };
       }
       if (!noI.value) noI.value = (await api<{ no: string }>(`/bills/next-no?type=${type}`)).no;
       if (jewel) {
@@ -778,6 +782,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
           metalBal = await partyMetal(l.id).catch(() => metalBal);
         }
         renderRows();
+        if (editing && rows.some((x) => x.item_id)) { focusCell(0, 'name'); return; }
         if (refEntry && pnoI) { pnoI.focus(); pnoI.select(); } else focusCell(0, 'name');
         return;
       }
@@ -791,9 +796,10 @@ export async function saleEntry(type = 'SALE', billId?: number) {
           }
         } catch { /* ignore */ }
       }
-      const m = partyMR || (await pickMR());
+      const m = partyMR || (editing ? mr : await pickMR());
       if (m) { mr = m; mrI.value = m.name; }
       renderRows();
+      if (editing && rows.some((x) => x.item_id)) { focusCell(0, 'name'); return; }
       if (refEntry && pnoI) { pnoI.focus(); pnoI.select(); } else focusCell(0, 'name');
     } finally { busy = false; }
   }
@@ -838,19 +844,20 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         const it = await pickJewelItem(typed);
         if (!it) { focusCell(rowIdx, 'name'); return; }
         const inward = type === 'PURCHASE' || type === 'PURCHASE_CHALLAN';
+        const retJw = type === 'SALE_RETURN';
         let init: Partial<JwLine> | undefined;
-        if (inward) {
-          // Every piece / lot bought gets a Ref. (AVAILABLE STOCKS, next number ready; blank not allowed).
+        if (inward || retJw) {
+          // Purchase / Sale Return: next Ref. No. prefilled & manually editable (Sale Return also allows an existing returned Ref.).
           const used = rows.filter((x, i) => i !== rowIdx && x.jw?.ref).map((x) => x.jw!.ref.toUpperCase());
           let ref: string | null = null;
           for (;;) {
-            ref = await askPurchaseRef(it, '', used);
+            ref = await askPurchaseRef(it, retJw ? (it.ref?.ref ?? '') : '', used, retJw);
             if (!ref || !used.includes(ref)) break;
             toast(`Ref. ${ref} is already on this bill`, true);
           }
           if (!ref) { focusCell(rowIdx, 'name'); return; }
-          init = { ref };
-        } else if (type !== 'SALE_RETURN') {
+          init = it.ref && retJw ? { ...jwFromRef(it, it.ref), ref } : { ref };
+        } else {
           // Sale: the Ref. being sold (scanned tag, or chosen from AVAILABLE STOCKS) fills the weights.
           const pick: JwRef | null | undefined = it.ref ?? await pickSaleRef(it);
           if (pick) {
@@ -1469,6 +1476,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     if (pnoI) pnoI.value = '';
     if (pdtI) pdtI.value = dmy(today());
     editing = undefined;
+    origPartyId = null;
     dirty = false;
     nameI.value = '';
     mrI.value = '';
@@ -1657,6 +1665,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       });
       return true;
     }
+    if (k === 'F4') { partyStep(); return true; }
     if (k === 'Alt+S' && storeAware) { changeStore(); return true; }
     if (k === 'Ctrl+A') { switchType('COUNTER_SALE'); return true; }
     if (k === 'Ctrl+Y') { switchType('PURCHASE_CHALLAN'); return true; }
@@ -1665,6 +1674,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     // header fields
     if (t === dateI && k === 'Enter') { if (!checkDate()) return true; dirty = true; party ? noI.focus() : partyStep(); return true; }
     if (t === nameI && (k === 'Enter' || k.length === 1)) { partyStep(); return true; }
+    if (t === noI && (k === 'ArrowLeft' || k === 'ArrowUp')) { nameI.focus(); return true; }
     if (t === noI && k === 'Enter') {
       if (refEntry && pnoI) { if (pdtI && !pdtI.value) pdtI.value = dmy(today()); pnoI.focus(); pnoI.select(); }
       else { renderRows(); focusCell(0, 'name'); }
@@ -1690,7 +1700,14 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         if (k === 'Enter' && rows[ri].item_id && jewel) {
           const r = rows[ri];
           api<Item>(`/items/${r.item_id}`).then(async (it) => {
-            const jw = await jewelDetail(it, isPurchase(type) && type !== 'PURCHASE_RETURN', r.jw);
+            let initJw = r.jw;
+            if (type === 'SALE_RETURN') {
+              const used = rows.filter((x, i) => i !== ri && x.jw?.ref).map((x) => x.jw!.ref.toUpperCase());
+              const ref = await askPurchaseRef(it, r.jw?.ref ?? '', used, true);
+              if (!ref) { focusCell(ri, 'name'); return; }
+              initJw = { ...(r.jw ?? {}), ref } as JwLine;
+            }
+            const jw = await jewelDetail(it, isPurchase(type) && type !== 'PURCHASE_RETURN', initJw);
             if (jw) {
               r.jw = jw; r.qty = jw.sets; r.rate = jw.rate; r.mrp = jw.mrp; r.batch = jw.ref || '';
               if (ri === rows.length - 1) rows.push(blank());
@@ -1768,7 +1785,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     if (!dirty && !hasItems && !party) return true;
     return margConfirm('Exit W/o Save');
   };
-  w.setFoot('<span><b>Enter</b>-Next</span><span><b>←</b>-Bill No.</span><span><b>Ctrl+W/End/F10</b>-Save</span><span><b>Ctrl+Del</b>-Delete Row</span>' +
+  w.setFoot('<span><b>Enter</b>-Next</span><span><b>F4</b>-Party</span><span><b>←</b>-Bill No.</span><span><b>Ctrl+W/End/F10</b>-Save</span><span><b>Ctrl+Del</b>-Delete Row</span>' +
     '<span><b>F2</b>-New Bill</span>' + (storeAware ? '<span><b>Alt+S</b>-Store</span>' : '') + '<span><b>F11</b>-Return Cash</span><span><b>Alt+F10</b>-Profit</span><span><b>Esc</b>-Exit</span>');
   setBar(ENTRY_TITLE[type]);
 
@@ -1781,6 +1798,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     else if (storeAware) storeChosen = true;
     typeI.value = saleType;
     setParty(await api<Ledger>(`/ledgers/${b.party_id}`));
+    origPartyId = b.party_id;
     walkin = { name: b.walkin_name ?? '', gstin: b.walkin_gstin ?? '', mobile: b.walkin_mobile ?? '', address: b.walkin_address ?? '' };
     if (pnoI) pnoI.value = b.ref_no ?? '';
     if (pdtI) pdtI.value = b.ref_date ? dmy(b.ref_date) : '';
