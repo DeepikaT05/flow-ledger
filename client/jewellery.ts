@@ -608,6 +608,175 @@ export async function pickSaleRef(item: Item, escLabel = 'Without Barcode'): Pro
   return picked ?? null;
 }
 
+/**
+ * QR MANAGER: Multi-select Ref. Nos. for an item so many tags can be printed together in one click.
+ * Returns:
+ * - `undefined` when the item has no Ref. Nos. in stock
+ * - `null` when user pressed Esc (cancel)
+ * - `{ refs, printNow }` with the selected Ref. No. list (`printNow` = true when Print Selected clicked / Alt+P)
+ */
+export async function pickMultiSaleRefs(item: Item, initialRefs: string[] = []): Promise<{ refs: JwRef[]; printNow: boolean } | null | undefined> {
+  const refs = await api<JwRef[]>(`/items/${item.id}/jewel-refs`);
+  if (!refs.length) return undefined;
+  const jwOf = (r?: JwRef): Partial<JwLine> => { try { return r?.jw ? JSON.parse(r.jw) : {}; } catch { return {}; } };
+  const w3 = (n: unknown) => (Number(n) ? f3(n) : '');
+  const dm = (iso?: string) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : '');
+
+  return new Promise((resolve) => {
+    const p = margPop(
+      `SELECT REF. NO(S) — ${item.name.toUpperCase()}`,
+      '<span><b>Space/+/-</b>-Tick</span><span><b>*</b>-All</span><span><b>/</b>-Clear</span><span><b>Enter/F10</b>-Apply</span><span><b>Alt+P</b>-Print Selected</span><span><b>Esc</b>-Back</span>',
+      '1040px',
+    );
+    const picked = new Set<string>(initialRefs.map((s) => s.toUpperCase()));
+    let filterQ = '';
+    let sel = 0;
+
+    const wrap = h('div', { style: 'display:flex;flex-direction:column;height:68vh;min-height:420px;background:#fff;font-family:Tahoma,Arial,sans-serif;' });
+    wrap.innerHTML = `
+      <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;background:#eef3f8;border-bottom:1px solid #b5c4d2;flex-wrap:wrap;">
+        <span style="font-weight:bold;font-size:12px;color:#0f172a;">Find ?</span>
+        <input class="mr-find" placeholder="Search Ref. No. / tray..." autocomplete="off" spellcheck="false" style="width:220px;padding:4px 8px;border:1px solid #64748b;font-weight:700;font-size:13px;">
+        <button type="button" class="mr-all" style="padding:4px 10px;background:#e2e8f0;color:#0f172a;border:1px solid #64748b;border-radius:3px;font-weight:700;font-size:12px;cursor:pointer;">Select All (*)</button>
+        <button type="button" class="mr-none" style="padding:4px 10px;background:#e2e8f0;color:#0f172a;border:1px solid #64748b;border-radius:3px;font-weight:700;font-size:12px;cursor:pointer;">Clear (/)</button>
+        <span class="mr-cnt" style="margin-left:auto;font-size:12px;font-weight:800;color:#15803d;"></span>
+        <button type="button" class="mr-apply" style="padding:5px 12px;background:#0284c7;color:#fff;border:none;border-radius:3px;font-weight:800;font-size:12px;cursor:pointer;">✓ Apply (Enter)</button>
+        <button type="button" class="mr-print" style="padding:5px 12px;background:#15803d;color:#fff;border:none;border-radius:3px;font-weight:800;font-size:12px;cursor:pointer;">🖨️ Print Selected (Alt+P)</button>
+      </div>
+      <div class="mr-body" style="flex:1;overflow:auto;"></div>
+      <div class="mr-det" style="display:grid;grid-template-columns:repeat(3,1fr);gap:2px 18px;padding:8px 12px;background:#e4f0fb;border-top:1px solid #94a3b8;font:bold 12px 'Courier New',Consolas,monospace;color:#0f172a;"></div>
+    `;
+    p.body.append(wrap);
+
+    const findInp = wrap.querySelector('.mr-find') as HTMLInputElement;
+    const bodyBox = wrap.querySelector('.mr-body') as HTMLElement;
+    const detBox = wrap.querySelector('.mr-det') as HTMLElement;
+    const cntLbl = wrap.querySelector('.mr-cnt') as HTMLElement;
+    const applyBtn = wrap.querySelector('.mr-apply') as HTMLButtonElement;
+    const printBtn = wrap.querySelector('.mr-print') as HTMLButtonElement;
+
+    const visible = () => {
+      const q = filterQ.trim().toLowerCase();
+      if (!q) return refs;
+      return refs.filter((r) => `${r.ref} ${jwOf(r).tray ?? ''} ${r.supplier ?? ''} ${r.invoice ?? ''}`.toLowerCase().includes(q));
+    };
+
+    const updateCounts = () => {
+      cntLbl.textContent = `${picked.size} / ${refs.length} selected`;
+      applyBtn.textContent = picked.size ? `✓ Apply (${picked.size})` : '✓ Apply (Enter)';
+      printBtn.textContent = picked.size ? `🖨️ Print (${picked.size}) (Alt+P)` : '🖨️ Print Selected (Alt+P)';
+    };
+
+    const draw = () => {
+      const list = visible();
+      sel = Math.max(0, Math.min(sel, Math.max(0, list.length - 1)));
+      bodyBox.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:12.5px;">
+        <thead>
+          <tr style="background:#1e293b;color:#fff;position:sticky;top:0;z-index:2;">
+            <th style="padding:7px 8px;width:40px;text-align:center;">✓</th>
+            <th style="padding:7px 8px;text-align:left;width:18%;">BARCODE / REF.</th>
+            <th style="padding:7px 8px;text-align:right;width:8%;">SET</th>
+            <th style="padding:7px 8px;text-align:right;width:13%;">DIAMOND_WT</th>
+            <th style="padding:7px 8px;text-align:right;width:13%;">STONE_WT</th>
+            <th style="padding:7px 8px;text-align:right;width:13%;">GROSS_WT</th>
+            <th style="padding:7px 8px;text-align:right;width:13%;">NET_WT</th>
+            <th style="padding:7px 8px;text-align:right;">PURE_WT</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list.length ? list.map((r, i) => {
+            const j = jwOf(r);
+            const checked = picked.has(r.ref.toUpperCase());
+            const isSel = i === sel;
+            const bg = isSel ? '#bae6fd' : checked ? '#dcfce7' : (i % 2 === 0 ? '#fff' : '#f8fafc');
+            return `<tr data-i="${i}" style="background:${bg};border-bottom:1px solid ${isSel ? '#0284c7' : '#e2e8f0'};cursor:pointer;">
+              <td style="padding:5px 8px;text-align:center;"><input type="checkbox" class="mr-chk" data-ref="${esc(r.ref)}"${checked ? ' checked' : ''} style="width:15px;height:15px;cursor:pointer;"></td>
+              <td style="padding:5px 8px;font-family:Consolas,monospace;font-weight:800;color:#0f172a;">${esc(r.ref)}</td>
+              <td style="padding:5px 8px;text-align:right;font-family:Consolas,monospace;">${r.sets ? r.sets : ''}</td>
+              <td style="padding:5px 8px;text-align:right;font-family:Consolas,monospace;">${w3(j.diamondWt)}</td>
+              <td style="padding:5px 8px;text-align:right;font-family:Consolas,monospace;">${w3(j.stone)}</td>
+              <td style="padding:5px 8px;text-align:right;font-family:Consolas,monospace;">${w3(r.gross)}</td>
+              <td style="padding:5px 8px;text-align:right;font-family:Consolas,monospace;font-weight:800;color:#15803d;">${f3(r.net)}</td>
+              <td style="padding:5px 8px;text-align:right;font-family:Consolas,monospace;">${f3(r.pure)}</td>
+            </tr>`;
+          }).join('') : '<tr><td colspan="8" style="padding:24px;text-align:center;color:#64748b;">No matching Ref. No.</td></tr>'}
+        </tbody>
+      </table>`;
+
+      bodyBox.querySelector(`tr[data-i="${sel}"]`)?.scrollIntoView({ block: 'nearest' });
+      const cur = list[sel];
+      if (cur) {
+        const j = jwOf(cur);
+        detBox.innerHTML = `
+          <div>Metal &nbsp;: ${esc(j.metal ?? '')}</div><div>Making : ${j.sMaking ? `${f2(j.sMaking)} ${esc(j.sMakingUnit ?? '')}` : ''}</div><div>Supp. &nbsp;: ${esc(cur.supplier ?? '')}</div>
+          <div>Stone &nbsp;: ${w3(j.stone)}${j.stone ? ` ${esc(j.stoneUnit ?? '')}` : ''}</div><div>M.R.P. : ${j.mrp ? f2(j.mrp) : ''}</div><div>Invoice: ${esc(cur.invoice ?? '')}</div>
+          <div>Desc. &nbsp;: ${esc(j.description ?? '')}</div><div>Barcode: ${esc(cur.ref)}</div><div>Date &nbsp;&nbsp;: ${dm(cur.inv_date)}</div>`;
+      } else {
+        detBox.innerHTML = '';
+      }
+
+      bodyBox.querySelectorAll<HTMLTableRowElement>('tr[data-i]').forEach((tr) => {
+        tr.addEventListener('click', (ev) => {
+          const i = Number(tr.dataset.i);
+          sel = i;
+          const r = list[i];
+          if (!r) return;
+          const key = r.ref.toUpperCase();
+          if ((ev.target as HTMLElement).classList.contains('mr-chk') || ev.detail === 1) {
+            if (picked.has(key)) picked.delete(key);
+            else picked.add(key);
+          }
+          draw();
+        });
+      });
+      updateCounts();
+    };
+
+    let done = false;
+    const finish = (v: { refs: JwRef[]; printNow: boolean } | null) => { if (done) return; done = true; p.close(); resolve(v); };
+    const submit = (printNow: boolean) => {
+      const list = visible();
+      let out = refs.filter((r) => picked.has(r.ref.toUpperCase()));
+      if (!out.length && list[sel]) out = [list[sel]];
+      if (!out.length) { toast('Select at least one Ref. No.', true); return; }
+      finish({ refs: out, printNow });
+    };
+
+    findInp.addEventListener('input', () => { filterQ = findInp.value; sel = 0; draw(); });
+    wrap.querySelector('.mr-all')?.addEventListener('click', () => { visible().forEach((r) => picked.add(r.ref.toUpperCase())); draw(); findInp.focus(); });
+    wrap.querySelector('.mr-none')?.addEventListener('click', () => { visible().forEach((r) => picked.delete(r.ref.toUpperCase())); draw(); findInp.focus(); });
+    applyBtn.addEventListener('click', () => submit(false));
+    printBtn.addEventListener('click', () => submit(true));
+
+    p.onKey = (_e, k) => {
+      const list = visible();
+      const cur = list[sel];
+      if (k === 'Escape') { finish(null); return true; }
+      if (k === 'ArrowDown') { if (sel < list.length - 1) { sel++; draw(); } return true; }
+      if (k === 'ArrowUp') { if (sel > 0) { sel--; draw(); } return true; }
+      if (k === 'PageDown') { sel = Math.min(list.length - 1, sel + 12); draw(); return true; }
+      if (k === 'PageUp') { sel = Math.max(0, sel - 12); draw(); return true; }
+      if (k === 'Home') { sel = 0; draw(); return true; }
+      if (k === 'End') { sel = Math.max(0, list.length - 1); draw(); return true; }
+      if (k === 'Space' && cur) {
+        const key = cur.ref.toUpperCase();
+        if (picked.has(key)) picked.delete(key); else picked.add(key);
+        draw(); return true;
+      }
+      if (k === '+' && cur) { picked.add(cur.ref.toUpperCase()); draw(); return true; }
+      if (k === '-' && cur) { picked.delete(cur.ref.toUpperCase()); draw(); return true; }
+      if (k === '*') { list.forEach((r) => picked.add(r.ref.toUpperCase())); draw(); return true; }
+      if (k === '/') { list.forEach((r) => picked.delete(r.ref.toUpperCase())); draw(); return true; }
+      if (k === 'Alt+P' || k === 'Alt+p') { submit(true); return true; }
+      if (k === 'Enter' || k === 'F10') { submit(false); return true; }
+      return false;
+    };
+
+    draw();
+    setTimeout(() => findInp.focus(), 0);
+  });
+}
+
 /** The party's Gold / Silver (pure weight) without opening PARTY HISTORY — for the sale footer. */
 export async function partyMetal(ledgerId: number): Promise<{ gold: number; silver: number }> {
   const hst = await api<{ gold: number; silver: number }>(`/ledgers/${ledgerId}/jewel-history?kind=SALE`).catch(() => ({ gold: 0, silver: 0 }));

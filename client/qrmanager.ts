@@ -3,7 +3,7 @@ import { margWin, margBar } from './margui.ts';
 import { printJewelTagWeb, printMultipleJewelTags, tagOfItem, tagOfRef, jewelTagSvg, barcode128Svg, JewelTag } from './jeweltag.ts';
 import { printAgroStickerWeb, printMultipleAgroStickersWeb, agroStickerSingleSvg, agroTagOfItem, AgroSticker } from './agrotag.ts';
 import { itemForm, type Item } from './masters.ts';
-import { isJewellery, pickSaleRef, type JwRef } from './jewellery.ts';
+import { isJewellery, pickMultiSaleRefs, type JwRef } from './jewellery.ts';
 import { downloadCsv } from './export.ts';
 
 export async function qrManagerScreen(jewelOnly = false) {
@@ -38,6 +38,7 @@ export async function qrManagerScreen(jewelOnly = false) {
     </div>
     ${filterButtonsHtml}
     <div style="margin-left:auto; display:flex; gap:8px;">
+      ${isJewel ? `<button type="button" class="btn-print-selected" style="display:none; background:#0f766e; color:#fff; font-weight:700; font-size:12px; padding:6px 12px; border:none; border-radius:4px; cursor:pointer; box-shadow:0 1px 2px rgba(0,0,0,0.1);">🖨️ Print Selected (0)</button>` : ''}
       <button type="button" class="btn-export-csv" style="background:#1b6338; color:#fff; font-weight:700; font-size:12px; padding:6px 12px; border:1px solid #82cfa0; border-radius:4px; cursor:pointer; box-shadow:0 1px 2px rgba(0,0,0,0.1);">
         📄 Export CSV
       </button>
@@ -62,29 +63,60 @@ export async function qrManagerScreen(jewelOnly = false) {
   let filterJewel = isJewel && jewelOnly;
   let searchQ = '';
   let selIdx = 0;
-  /** Jewellery: the Ref. No. chosen for an item (item id → Ref.); its tag is previewed, printed and exported. */
-  const chosen = new Map<number, JwRef>();
+  /** Jewellery: one or more Ref. Nos. chosen per item (item id → Ref[]); previewed, printed & exported together. */
+  const chosen = new Map<number, JwRef[]>();
   let picking = false;
 
-  /** SELECT REF. NO.: lists the item's Refs in stock. false = Esc; an item without Refs keeps its own code. */
-  async function chooseRef(it: Item, quiet = false): Promise<boolean> {
+  const totalSelectedRefs = () => {
+    let n = 0;
+    for (const arr of chosen.values()) n += arr.length;
+    return n;
+  };
+  const updateSelectedBtn = () => {
+    const btn = topBar.querySelector('.btn-print-selected') as HTMLButtonElement | null;
+    if (!btn) return;
+    const n = totalSelectedRefs();
+    btn.style.display = n > 0 ? '' : 'none';
+    btn.textContent = `🖨️ Print Selected (${n})`;
+  };
+
+  /** SELECT REF. NO(S).: multi-checkbox picker for the item's Refs in stock. */
+  async function chooseRef(it: Item, quiet = false, printAfter = false): Promise<boolean> {
     if (picking) return false;
     picking = true;
     try {
-      const r = await pickSaleRef(it, 'Back');
-      if (r === undefined) { chosen.delete(it.id); if (!quiet) toast(`${it.name}: no Ref. No. in stock`, true); }
-      if (r === null) return false;
-      if (r) chosen.set(it.id, r);
+      const cur = (chosen.get(it.id) ?? []).map((r) => r.ref);
+      const res = await pickMultiSaleRefs(it, cur);
+      if (res === undefined) {
+        chosen.delete(it.id);
+        updateSelectedBtn();
+        if (!quiet) toast(`${it.name}: no Ref. No. in stock`, true);
+        if (printAfter) printJewelTagWeb(tagOfItem(it));
+        return true;
+      }
+      if (res === null) return false;
+      chosen.set(it.id, res.refs);
+      updateSelectedBtn();
       renderList();
+      if (res.printNow || printAfter) {
+        const tags = res.refs.map((r) => tagOfRef(r, it));
+        if (tags.length === 1) printJewelTagWeb(tags[0]);
+        else printMultipleJewelTags(tags);
+      }
       return true;
     } catch (e) { toast((e as Error).message, true); return false; } finally { picking = false; }
   }
 
-  /** Print the item's tag; when no Ref. No. is chosen yet, ask which one first. */
+  /** Print the item's chosen Ref. tag(s); when none is chosen yet, open multi-Ref picker first. */
   async function printTag(it: Item, mode?: 'dual' | 'sticker') {
-    if (!chosen.has(it.id) && !(await chooseRef(it, true))) return;
-    const r = chosen.get(it.id);
-    printJewelTagWeb(r ? tagOfRef(r, it) : tagOfItem(it), mode);
+    const selRefs = chosen.get(it.id);
+    if (!selRefs?.length) {
+      await chooseRef(it, true, true);
+      return;
+    }
+    const tags = selRefs.map((r) => tagOfRef(r, it));
+    if (tags.length === 1) printJewelTagWeb(tags[0], mode);
+    else printMultipleJewelTags(tags);
   }
 
   async function loadData() {
@@ -93,11 +125,14 @@ export async function qrManagerScreen(jewelOnly = false) {
   }
 
   function getVisible(): { item: Item; tag: JewelTag; agro: AgroSticker }[] {
-    return items.map((it) => ({
-      item: it,
-      tag: chosen.has(it.id) ? tagOfRef(chosen.get(it.id)!, it) : tagOfItem(it),
-      agro: agroTagOfItem(it, co),
-    })).filter(({ item: it, tag: t, agro: a }) => {
+    return items.map((it) => {
+      const selRefs = chosen.get(it.id);
+      return {
+        item: it,
+        tag: selRefs?.length ? tagOfRef(selRefs[0], it) : tagOfItem(it),
+        agro: agroTagOfItem(it, co),
+      };
+    }).filter(({ item: it, tag: t, agro: a }) => {
       if (isJewel && filterJewel) {
         const hasJewelInfo = t.gw > 0 || t.less > 0 || t.nw > 0 || t.metal === 'GOLD' || t.metal === 'SILVER' || (it.pack && /GM/i.test(it.pack));
         if (!hasJewelInfo && !t.code.startsWith('PA') && !t.code.startsWith('JW')) return false;
@@ -151,20 +186,23 @@ export async function qrManagerScreen(jewelOnly = false) {
         const bg = isSel ? '#bae6fd' : (i % 2 === 0 ? '#fff' : '#f8fafc');
         const bColor = isSel ? '#0284c7' : '#e2e8f0';
         const svgThumb = jewelTagSvg(t);
+        const selRefs = chosen.get(it.id) ?? [];
+        const refLbl = selRefs.length > 1 ? `${selRefs.length} Refs ▾` : 'Ref. ▾';
+        const codeLbl = selRefs.length > 1 ? `${t.code} (+${selRefs.length - 1})` : t.code;
         rowsHtml += `
           <tr class="qr-row" data-i="${i}" style="background:${bg}; border-bottom:1px solid ${bColor}; cursor:pointer;">
             <td style="padding:6px 10px;">
-              <button type="button" class="row-print-btn" data-i="${i}" style="background:#0284c7; color:#fff; font-size:11px; font-weight:700; padding:2px 8px; border:none; border-radius:3px; cursor:pointer;">
-                🖨️ Print
+              <button type="button" class="row-print-btn" data-i="${i}" style="background:#0284c7; color:#fff; font-size:11px; font-weight:700; padding:2px 8px; border:none; border-radius:3px; cursor:pointer; white-space:nowrap;">
+                🖨️ ${selRefs.length > 1 ? `Print (${selRefs.length})` : 'Print'}
               </button>
             </td>
             <td style="padding:4px 10px;">
               <div style="width:26px; height:26px;">${svgThumb}</div>
             </td>
             <td style="padding:6px 10px; font-family:monospace; font-weight:800; color:#0f172a;">
-              <div style="display:flex; align-items:center; gap:8px;">
-                <span style="min-width:76px;">${esc(t.code)}</span>
-                <button type="button" class="row-ref-btn" title="Select Ref. No. (Enter / F4)" style="background:${chosen.has(it.id) ? '#dcfce7' : '#fff'}; color:#0f172a; font-size:11px; font-weight:700; padding:2px 8px; border:1px solid #64748b; border-radius:3px; cursor:pointer; white-space:nowrap;">Ref. ▾</button>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span style="min-width:76px; white-space:nowrap;">${esc(codeLbl)}</span>
+                <button type="button" class="row-ref-btn" title="Select one or multiple Ref. Nos. (Enter / F4)" style="background:${selRefs.length ? '#dcfce7' : '#fff'}; color:#0f172a; font-size:11px; font-weight:700; padding:2px 7px; border:1px solid #64748b; border-radius:3px; cursor:pointer; white-space:nowrap;">${refLbl}</button>
               </div>
             </td>
             <td style="padding:6px 10px; font-weight:700; color:#1e293b;">${esc(t.name.toUpperCase())}</td>
@@ -253,10 +291,23 @@ export async function qrManagerScreen(jewelOnly = false) {
       const svg = jewelTagSvg(t);
       const bSvg = barcode128Svg(t.code, 26, 1.15);
 
+      const selRefs = chosen.get(it.id) ?? [];
+      const btnText = selRefs.length > 1
+        ? `${selRefs.length} Refs Selected ▾ (F4 - Change)`
+        : selRefs.length === 1
+          ? `Ref. No. : ${esc(t.code)} ▾ (F4 - Change)`
+          : 'Select Ref. No(s). ▾ (Enter / F4)';
+      const pillsHtml = selRefs.length > 1
+        ? `<div style="width:100%;max-height:76px;overflow:auto;display:flex;flex-wrap:wrap;gap:4px;margin:-4px 0 8px;">
+            ${selRefs.map((r) => `<span style="background:#dcfce7;color:#166534;border:1px solid #86efac;border-radius:3px;padding:1px 6px;font:700 10.5px Consolas,monospace;">${esc(r.ref)}</span>`).join('')}
+          </div>`
+        : '';
+
       previewBox.innerHTML = `
-        <button type="button" class="btn-prev-ref" style="width:100%; background:${chosen.has(it.id) ? '#dcfce7' : '#fef9c3'}; color:#0f172a; font-weight:800; font-size:12px; padding:8px; border:1px solid #64748b; border-radius:4px; cursor:pointer; margin-bottom:10px;">
-          ${chosen.has(it.id) ? `Ref. No. : ${esc(t.code)} ▾ (F4 - Change)` : 'Select Ref. No. ▾ (Enter / F4)'}
+        <button type="button" class="btn-prev-ref" style="width:100%; background:${selRefs.length ? '#dcfce7' : '#fef9c3'}; color:#0f172a; font-weight:800; font-size:12px; padding:8px; border:1px solid #64748b; border-radius:4px; cursor:pointer; margin-bottom:10px;">
+          ${btnText}
         </button>
+        ${pillsHtml}
         <div style="width:100%; background:#fff; border:1.5px solid #0f172a; border-radius:6px; padding:8px 10px; box-sizing:border-box; text-align:center; box-shadow:0 1px 3px rgba(0,0,0,0.1); margin-bottom:10px;">
           <div style="font-size:9px; font-weight:800; color:#475569; text-transform:uppercase; margin-bottom:2px;">📦 PHYSICAL STICKER (1D)</div>
           <div style="font-family:monospace; font-size:15px; font-weight:900; color:#000; letter-spacing:1px;">${esc(t.code)}</div>
@@ -283,10 +334,10 @@ export async function qrManagerScreen(jewelOnly = false) {
         <div style="width:100%; display:flex; flex-direction:column; gap:6px; margin-top:12px;">
           <div style="display:flex; gap:6px;">
             <button type="button" class="btn-prev-print-dual" style="flex:1; background:#0284c7; color:#fff; font-weight:700; font-size:12px; padding:8px 4px; border:none; border-radius:4px; cursor:pointer;">
-              🏷️ Dual Tag
+              🏷️ ${selRefs.length > 1 ? `Print All (${selRefs.length})` : 'Dual Tag'}
             </button>
             <button type="button" class="btn-prev-print-sticker" style="flex:1; background:#0f766e; color:#fff; font-weight:700; font-size:12px; padding:8px 4px; border:none; border-radius:4px; cursor:pointer;">
-              📦 Barcode Sticker
+              📦 ${selRefs.length > 1 ? `Stickers (${selRefs.length})` : 'Barcode Sticker'}
             </button>
           </div>
           <button type="button" class="btn-prev-edit" style="width:100%; background:#f1f5f9; color:#0f172a; font-weight:700; font-size:12px; padding:6px; border:1px solid #94a3b8; border-radius:4px; cursor:pointer;">
@@ -392,11 +443,19 @@ export async function qrManagerScreen(jewelOnly = false) {
     const visible = getVisible();
     if (!visible.length) { toast('No items to export', true); return; }
     if (isJewel) {
-      downloadCsv(
-        'Jewellery_Tags_QR.csv',
-        ['Tag / Code', 'Product Name', 'GW', 'LESS', 'NW', 'MKG', 'Metal', 'Stock', 'Unit'],
-        visible.map(({ item: it, tag: t }) => [t.code, t.name.toUpperCase(), t.gw.toFixed(3), t.less.toFixed(3), t.nw.toFixed(3), t.mkg, t.metal, it.stock ?? 0, it.unit ?? '']),
-      );
+      const csvRows: (string | number)[][] = [];
+      for (const { item: it, tag: t } of visible) {
+        const selRefs = chosen.get(it.id);
+        if (selRefs?.length) {
+          for (const r of selRefs) {
+            const rt = tagOfRef(r, it);
+            csvRows.push([rt.code, rt.name.toUpperCase(), rt.gw.toFixed(3), rt.less.toFixed(3), rt.nw.toFixed(3), rt.mkg, rt.metal ?? '', r.sets ?? 0, it.unit ?? '']);
+          }
+        } else {
+          csvRows.push([t.code, t.name.toUpperCase(), t.gw.toFixed(3), t.less.toFixed(3), t.nw.toFixed(3), t.mkg, t.metal ?? '', it.stock ?? 0, it.unit ?? '']);
+        }
+      }
+      downloadCsv('Jewellery_Tags_QR.csv', ['Tag / Code', 'Product Name', 'GW', 'LESS', 'NW', 'MKG', 'Metal', 'Stock', 'Unit'], csvRows);
     } else {
       downloadCsv(
         'Product_Stickers_QR.csv',
@@ -406,6 +465,16 @@ export async function qrManagerScreen(jewelOnly = false) {
     }
   }
 
+  topBar.querySelector('.btn-print-selected')?.addEventListener('click', () => {
+    const tags: JewelTag[] = [];
+    for (const it of items) {
+      const selRefs = chosen.get(it.id);
+      if (selRefs?.length) selRefs.forEach((r) => tags.push(tagOfRef(r, it)));
+    }
+    if (!tags.length) { toast('Select at least one Ref. No. first', true); return; }
+    printMultipleJewelTags(tags);
+  });
+
   topBar.querySelector('.btn-export-csv')?.addEventListener('click', exportQrCsv);
 
   // Bulk print button
@@ -413,7 +482,13 @@ export async function qrManagerScreen(jewelOnly = false) {
     const visible = getVisible();
     if (!visible.length) { toast('No items to print', true); return; }
     if (isJewel) {
-      printMultipleJewelTags(visible.map((x) => x.tag));
+      const tags: JewelTag[] = [];
+      for (const { item: it, tag: t } of visible) {
+        const selRefs = chosen.get(it.id);
+        if (selRefs?.length) selRefs.forEach((r) => tags.push(tagOfRef(r, it)));
+        else tags.push(t);
+      }
+      printMultipleJewelTags(tags);
     } else {
       printMultipleAgroStickersWeb(visible.map((x) => x.agro), '2up');
     }
