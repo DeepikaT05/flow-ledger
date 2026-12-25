@@ -743,6 +743,8 @@ export function previewNextLedgerCodes(companyId: number): { company_id: number;
  * Allocates the next 4-digit ledger_code from company_ledger_sequences in sysDb,
  * computes the 7-digit unique_ledger_code, and commits both DBs together (rolling back both on failure).
  */
+let ledgerSpSeq = 0;
+
 export function createLedgerAtomic<T>(
   companyId: number,
   targetDb: DatabaseSync,
@@ -754,9 +756,21 @@ export function createLedgerAtomic<T>(
   if (!/^[1-9]\d{2}$/.test(company_code)) throw new Error('Company code is missing or invalid');
 
   const sameDb = targetDb === sysDb;
-  sysDb.exec('BEGIN IMMEDIATE');
-  if (!sameDb) targetDb.exec('BEGIN IMMEDIATE');
+  const sysWasTx = sysDb.isTransaction;
+  const targetWasTx = !sameDb && targetDb.isTransaction;
+  const seq = ++ledgerSpSeq;
+  const sysSp = `sp_lsys_${seq}`;
+  const tgtSp = `sp_ltgt_${seq}`;
+
+  if (sysWasTx) sysDb.exec(`SAVEPOINT ${sysSp}`);
+  else sysDb.exec('BEGIN IMMEDIATE');
+  let targetStarted = false;
   try {
+    if (!sameDb) {
+      if (targetWasTx) targetDb.exec(`SAVEPOINT ${tgtSp}`);
+      else targetDb.exec('BEGIN IMMEDIATE');
+      targetStarted = true;
+    }
     sysDb.prepare('INSERT OR IGNORE INTO company_ledger_sequences (company_id, next_ledger_num) VALUES (?, 1001)').run(companyId);
     const seqRow = sysDb.prepare('UPDATE company_ledger_sequences SET next_ledger_num = next_ledger_num + 1 WHERE company_id=? RETURNING next_ledger_num - 1 AS seq').get(companyId) as { seq: number };
     const ledger_code = String(seqRow.seq).padStart(4, '0');
@@ -764,12 +778,32 @@ export function createLedgerAtomic<T>(
     const unique_ledger_code = `${company_code}${ledger_code}`;
     const codes = { company_id: companyId, company_code, ledger_code, unique_ledger_code };
     const result = fn(codes);
-    if (!sameDb) targetDb.exec('COMMIT');
-    sysDb.exec('COMMIT');
+    if (!sameDb) {
+      if (targetWasTx) targetDb.exec(`RELEASE SAVEPOINT ${tgtSp}`);
+      else targetDb.exec('COMMIT');
+    }
+    if (sysWasTx) sysDb.exec(`RELEASE SAVEPOINT ${sysSp}`);
+    else sysDb.exec('COMMIT');
     return { result, codes };
   } catch (e) {
-    if (!sameDb) { try { targetDb.exec('ROLLBACK'); } catch { /* ignore */ } }
-    try { sysDb.exec('ROLLBACK'); } catch { /* ignore */ }
+    if (!sameDb && targetStarted) {
+      try {
+        if (targetWasTx) {
+          targetDb.exec(`ROLLBACK TO SAVEPOINT ${tgtSp}`);
+          targetDb.exec(`RELEASE SAVEPOINT ${tgtSp}`);
+        } else if (targetDb.isTransaction) {
+          targetDb.exec('ROLLBACK');
+        }
+      } catch { /* preserve original error */ }
+    }
+    try {
+      if (sysWasTx) {
+        sysDb.exec(`ROLLBACK TO SAVEPOINT ${sysSp}`);
+        sysDb.exec(`RELEASE SAVEPOINT ${sysSp}`);
+      } else if (sysDb.isTransaction) {
+        sysDb.exec('ROLLBACK');
+      }
+    } catch { /* preserve original error */ }
     throw e;
   }
 }
@@ -794,9 +828,17 @@ export function migrateCompanyAndLedgerCodes(targetCompanyId?: number): { compan
     const d = companyDb(c);
     ensureLedgerConstraints(d);
     const sameDb = d === sysDb;
-    sysDb.exec('BEGIN IMMEDIATE');
-    if (!sameDb) d.exec('BEGIN IMMEDIATE');
+    const sysWasTx = sysDb.isTransaction;
+    const dWasTx = !sameDb && d.isTransaction;
+    if (sysWasTx) sysDb.exec('SAVEPOINT sp_mig_sys');
+    else sysDb.exec('BEGIN IMMEDIATE');
+    let dStarted = false;
     try {
+      if (!sameDb) {
+        if (dWasTx) d.exec('SAVEPOINT sp_mig_d');
+        else d.exec('BEGIN IMMEDIATE');
+        dStarted = true;
+      }
       const existingMaxRow = d.prepare(`
         SELECT MAX(CAST(ledger_code AS INTEGER)) AS m
         FROM ledgers
@@ -823,11 +865,23 @@ export function migrateCompanyAndLedgerCodes(targetCompanyId?: number): { compan
       sysDb.prepare('INSERT INTO company_ledger_sequences (company_id, next_ledger_num) VALUES (?, ?) ON CONFLICT(company_id) DO UPDATE SET next_ledger_num = MAX(next_ledger_num, excluded.next_ledger_num)')
         .run(c.id, nextNum);
 
-      if (!sameDb) d.exec('COMMIT');
-      sysDb.exec('COMMIT');
+      if (!sameDb) {
+        if (dWasTx) d.exec('RELEASE SAVEPOINT sp_mig_d');
+        else d.exec('COMMIT');
+      }
+      if (sysWasTx) sysDb.exec('RELEASE SAVEPOINT sp_mig_sys');
+      else sysDb.exec('COMMIT');
     } catch (e) {
-      if (!sameDb) { try { d.exec('ROLLBACK'); } catch { /* ignore */ } }
-      try { sysDb.exec('ROLLBACK'); } catch { /* ignore */ }
+      if (!sameDb && dStarted) {
+        try {
+          if (dWasTx) { d.exec('ROLLBACK TO SAVEPOINT sp_mig_d'); d.exec('RELEASE SAVEPOINT sp_mig_d'); }
+          else if (d.isTransaction) d.exec('ROLLBACK');
+        } catch { /* ignore */ }
+      }
+      try {
+        if (sysWasTx) { sysDb.exec('ROLLBACK TO SAVEPOINT sp_mig_sys'); sysDb.exec('RELEASE SAVEPOINT sp_mig_sys'); }
+        else if (sysDb.isTransaction) sysDb.exec('ROLLBACK');
+      } catch { /* ignore */ }
       throw e;
     }
   }
