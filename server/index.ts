@@ -1892,6 +1892,32 @@ function buildDayBookTFormat(from: string, to: string, ledger = 0) {
     WHERE vl.voucher_id=?
     ORDER BY vl.id`);
 
+  const cashLedgers = new Set<string>(['CASH']);
+  const bankLedgers = new Set<string>();
+  const bankMap = new Map<string, { name: string; received: number; paid: number }>();
+  const addBank = (name: string, kind: 'received' | 'paid', amt: number) => {
+    if (amt <= 0) return;
+    const key = name.toUpperCase();
+    bankLedgers.add(key);
+    const cur = bankMap.get(key) ?? { name: key, received: 0, paid: 0 };
+    cur[kind] = r2(cur[kind] + amt);
+    bankMap.set(key, cur);
+  };
+  const isCashGrp = (grp: string, name: string) => grp === 'Cash-in-hand' || name.toUpperCase() === 'CASH';
+  const isBankGrp = (grp: string, name: string) => grp === 'Bank Accounts' || grp === 'Bank OD A/c' || /PHONE\s*PE|GPAY|GOOGLE\s*PAY|PAYTM|UPI|BANK|CARD|NEFT|RTGS|IMPS|ONLINE/i.test(name);
+  const labelCash = (name: string) => (name.trim().toUpperCase() === 'CASH' ? 'CASH' : name.trim().toUpperCase());
+
+  let cashSale = 0;
+  let bankSale = 0;
+  let creditSale = 0;
+  let cashInTotal = 0;
+  let bankInTotal = 0;
+  let cashOutTotal = 0;
+  let bankOutTotal = 0;
+  let cashDiscountGiven = 0;
+  let cashDiscountReceived = 0;
+  let totalSaleNet = 0;
+
   // 1. Receipts (type = 'RECEIPT')
   const rcptVs = db.prepare(`SELECT v.id, v.no, v.date FROM vouchers v
     WHERE v.type='RECEIPT' AND v.date BETWEEN ? AND ?
@@ -1902,7 +1928,21 @@ function buildDayBookTFormat(from: string, to: string, ledger = 0) {
     const lines = vlines.all(v.id) as { debit: number; credit: number; name: string; grp: string }[];
     for (const l of lines) {
       if (l.credit > 0) creditRows.push({ particulars: l.name, type: 'Rcpt', amount: r2(l.credit) });
-      if (l.debit > 0) debitRows.push({ particulars: l.name, type: 'Rcpt', amount: r2(l.debit) });
+      if (l.debit > 0) {
+        const amt = r2(l.debit);
+        if (isCashGrp(l.grp, l.name)) {
+          const nm = labelCash(l.name);
+          cashLedgers.add(nm);
+          debitRows.push({ particulars: nm, type: 'Rcpt', amount: amt });
+          cashInTotal = r2(cashInTotal + amt);
+        } else if (isBankGrp(l.grp, l.name)) {
+          debitRows.push({ particulars: l.name.toUpperCase(), type: 'Rcpt', amount: amt });
+          bankInTotal = r2(bankInTotal + amt);
+          addBank(l.name, 'received', amt);
+        } else {
+          debitRows.push({ particulars: l.name, type: 'Rcpt', amount: amt });
+        }
+      }
     }
   }
 
@@ -1916,7 +1956,21 @@ function buildDayBookTFormat(from: string, to: string, ledger = 0) {
     const lines = vlines.all(v.id) as { debit: number; credit: number; name: string; grp: string }[];
     for (const l of lines) {
       if (l.debit > 0) debitRows.push({ particulars: l.name, type: 'Pymt', amount: r2(l.debit) });
-      if (l.credit > 0) creditRows.push({ particulars: l.name, type: 'Pymt', amount: r2(l.credit) });
+      if (l.credit > 0) {
+        const amt = r2(l.credit);
+        if (isCashGrp(l.grp, l.name)) {
+          const nm = labelCash(l.name);
+          cashLedgers.add(nm);
+          creditRows.push({ particulars: nm, type: 'Pymt', amount: amt });
+          cashOutTotal = r2(cashOutTotal + amt);
+        } else if (isBankGrp(l.grp, l.name)) {
+          creditRows.push({ particulars: l.name.toUpperCase(), type: 'Pymt', amount: amt });
+          bankOutTotal = r2(bankOutTotal + amt);
+          addBank(l.name, 'paid', amt);
+        } else {
+          creditRows.push({ particulars: l.name, type: 'Pymt', amount: amt });
+        }
+      }
     }
   }
 
@@ -1948,17 +2002,70 @@ function buildDayBookTFormat(from: string, to: string, ledger = 0) {
     }
   }
 
-  // 5. Purchases (type = 'PURCHASE')
-  const purcBills = db.prepare(`SELECT b.id, b.date, b.no, b.net, l.name AS party FROM bills b
-    JOIN ledgers l ON l.id=b.party_id
+  const paysOf = db.prepare(`SELECT bp.amount, l.name, g.name AS grp
+    FROM bill_payments bp
+    JOIN ledgers l ON l.id=bp.ledger_id
+    JOIN account_groups g ON g.id=l.group_id
+    WHERE bp.bill_id=?
+    ORDER BY bp.id`);
+
+  // 5. Purchases (type = 'PURCHASE') — keep Cash, Bank/PhonePe, Party balance, CD, Freight, Other, Old Metal & Round Off exact.
+  const purcBills = db.prepare(`SELECT b.id, b.date, b.no, b.net, b.mode, b.taxable, b.tax, b.cd_amt, b.freight, b.other_charges, b.old_metal, b.round_off, l.name AS party
+    FROM bills b JOIN ledgers l ON l.id=b.party_id
     WHERE b.type='PURCHASE' AND b.date BETWEEN ? AND ?
     ${ledger ? `AND (b.party_id=? OR EXISTS (SELECT 1 FROM ledger_entries e WHERE e.source='BILL' AND e.source_id=b.id AND e.ledger_id=?))` : ''}
-    ORDER BY b.date, b.id`).all(from, to, ...(ledger ? [ledger, ledger] : [])) as { id: number; date: string; no: string; net: number; party: string }[];
+    ORDER BY b.date, b.id`).all(from, to, ...(ledger ? [ledger, ledger] : [])) as any[];
 
   let totalPurc = 0;
   for (const b of purcBills) {
-    creditRows.push({ particulars: b.party, type: 'Purc', amount: r2(b.net) });
-    totalPurc += b.net;
+    const baseAmt = r2(num(b.taxable) + num(b.tax));
+    const cd = r2(num(b.cd_amt));
+    const fr = r2(num(b.freight));
+    const oc = r2(num(b.other_charges));
+    const om = r2(num(b.old_metal));
+    const ro = r2(num(b.round_off));
+    totalPurc += baseAmt;
+    if (fr > 0) debitRows.push({ particulars: 'FREIGHT', type: 'Purc', amount: fr });
+    else if (fr < 0) creditRows.push({ particulars: 'FREIGHT', type: 'Purc', amount: -fr });
+    if (oc > 0) debitRows.push({ particulars: 'OTHER CHARGES', type: 'Purc', amount: oc });
+    else if (oc < 0) creditRows.push({ particulars: 'OTHER CHARGES', type: 'Purc', amount: -oc });
+    if (om > 0) debitRows.push({ particulars: 'OLD GOLD & SILVER', type: 'Purc', amount: om });
+    else if (om < 0) creditRows.push({ particulars: 'OLD GOLD & SILVER', type: 'Purc', amount: -om });
+    if (cd > 0) {
+      creditRows.push({ particulars: 'CASH DISCOUNT', type: 'Disc', amount: cd });
+      cashDiscountReceived = r2(cashDiscountReceived + cd);
+    }
+    if (ro > 0) debitRows.push({ particulars: 'ROUND OFF', type: 'Purc', amount: ro });
+    else if (ro < 0) creditRows.push({ particulars: 'ROUND OFF', type: 'Purc', amount: -ro });
+
+    const pays = paysOf.all(b.id) as { amount: number; name: string; grp: string }[];
+    let paid = 0;
+    for (const p of pays) {
+      const amt = r2(num(p.amount));
+      if (amt <= 0) continue;
+      paid = r2(paid + amt);
+      if (isCashGrp(p.grp, p.name)) {
+        const nm = labelCash(p.name);
+        cashLedgers.add(nm);
+        creditRows.push({ particulars: nm, type: 'Purc', amount: amt });
+        cashOutTotal = r2(cashOutTotal + amt);
+      } else if (isBankGrp(p.grp, p.name)) {
+        creditRows.push({ particulars: p.name.toUpperCase(), type: 'Purc', amount: amt });
+        bankOutTotal = r2(bankOutTotal + amt);
+        addBank(p.name, 'paid', amt);
+      } else {
+        creditRows.push({ particulars: p.name, type: 'Purc', amount: amt });
+      }
+    }
+    const rem = r2(num(b.net) - paid);
+    if (rem > 0.005) {
+      if (b.mode === 'CASH' && pays.length === 0) {
+        creditRows.push({ particulars: 'CASH', type: 'Purc', amount: rem });
+        cashOutTotal = r2(cashOutTotal + rem);
+      } else {
+        creditRows.push({ particulars: b.party, type: 'Purc', amount: rem });
+      }
+    }
   }
   totalPurc = r2(totalPurc);
 
@@ -1993,38 +2100,75 @@ function buildDayBookTFormat(from: string, to: string, ledger = 0) {
     creditRows.push({ particulars: 'DAY D/N', type: 'D/n', amount: totalDN });
   }
 
-  // 7. Sales (type IN ('SALE', 'COUNTER_SALE'))
-  const saleBills = db.prepare(`SELECT b.id, b.date, b.no, b.net, b.mode, b.type, b.walkin_name, l.name AS party FROM bills b
-    JOIN ledgers l ON l.id=b.party_id
+  // 7. Sales (type IN ('SALE', 'COUNTER_SALE')) — split strictly by ACTUAL bill_payments (Cash, PhonePe/Bank, Party Credit),
+  // plus Cash Discount, Freight, Other Charges, Old Gold & Silver, and Round Off so DR === CR always matches!
+  const saleBills = db.prepare(`SELECT b.id, b.date, b.no, b.net, b.mode, b.type, b.walkin_name, b.taxable, b.tax, b.cd_amt, b.freight, b.other_charges, b.old_metal, b.round_off, l.name AS party
+    FROM bills b JOIN ledgers l ON l.id=b.party_id
     WHERE b.type IN ('SALE','COUNTER_SALE') AND b.date BETWEEN ? AND ?
     ${ledger ? `AND (b.party_id=? OR EXISTS (SELECT 1 FROM ledger_entries e WHERE e.source='BILL' AND e.source_id=b.id AND e.ledger_id=?))` : ''}
     ORDER BY b.date, b.id`).all(from, to, ...(ledger ? [ledger, ledger] : [])) as any[];
 
-  const paysOf = db.prepare('SELECT bp.amount, l.name FROM bill_payments bp JOIN ledgers l ON l.id=bp.ledger_id WHERE bp.bill_id=?');
-
   let totalSale = 0;
-  let totalCashSale = 0;
   for (const b of saleBills) {
-    totalSale += b.net;
-    if (b.mode === 'CASH' || b.type === 'COUNTER_SALE') {
-      totalCashSale += b.net;
-    } else {
-      const pays = paysOf.all(b.id) as { amount: number; name: string }[];
-      const paid = r2(pays.reduce((s, p) => s + p.amount, 0));
-      const rem = r2(b.net - paid);
-      for (const p of pays) {
-        if (p.amount > 0) debitRows.push({ particulars: p.name, type: 'Sale', amount: r2(p.amount) });
+    const baseAmt = r2(num(b.taxable) + num(b.tax));
+    const netAmt = r2(num(b.net));
+    const cd = r2(num(b.cd_amt));
+    const fr = r2(num(b.freight));
+    const oc = r2(num(b.other_charges));
+    const om = r2(num(b.old_metal));
+    const ro = r2(num(b.round_off));
+
+    totalSale += baseAmt;
+    totalSaleNet = r2(totalSaleNet + netAmt);
+
+    if (fr > 0) creditRows.push({ particulars: 'FREIGHT', type: 'Sale', amount: fr });
+    else if (fr < 0) debitRows.push({ particulars: 'FREIGHT', type: 'Sale', amount: -fr });
+    if (oc > 0) creditRows.push({ particulars: 'OTHER CHARGES', type: 'Sale', amount: oc });
+    else if (oc < 0) debitRows.push({ particulars: 'OTHER CHARGES', type: 'Sale', amount: -oc });
+    if (om > 0) creditRows.push({ particulars: 'OLD GOLD & SILVER', type: 'Sale', amount: om });
+    else if (om < 0) debitRows.push({ particulars: 'OLD GOLD & SILVER', type: 'Sale', amount: -om });
+    if (cd > 0) {
+      debitRows.push({ particulars: 'CASH DISCOUNT', type: 'Disc', amount: cd });
+      cashDiscountGiven = r2(cashDiscountGiven + cd);
+    }
+    if (ro > 0) creditRows.push({ particulars: 'ROUND OFF', type: 'Sale', amount: ro });
+    else if (ro < 0) debitRows.push({ particulars: 'ROUND OFF', type: 'Sale', amount: -ro });
+
+    const pays = paysOf.all(b.id) as { amount: number; name: string; grp: string }[];
+    let paid = 0;
+    for (const p of pays) {
+      const amt = r2(num(p.amount));
+      if (amt <= 0) continue;
+      paid = r2(paid + amt);
+      if (isCashGrp(p.grp, p.name)) {
+        const nm = labelCash(p.name);
+        cashLedgers.add(nm);
+        debitRows.push({ particulars: nm, type: 'Sale', amount: amt });
+        cashSale = r2(cashSale + amt);
+        cashInTotal = r2(cashInTotal + amt);
+      } else if (isBankGrp(p.grp, p.name)) {
+        debitRows.push({ particulars: p.name.toUpperCase(), type: 'Sale', amount: amt });
+        bankSale = r2(bankSale + amt);
+        bankInTotal = r2(bankInTotal + amt);
+        addBank(p.name, 'received', amt);
+      } else {
+        debitRows.push({ particulars: p.name, type: 'Sale', amount: amt });
       }
-      if (rem > 0 || pays.length === 0) {
-        debitRows.push({ particulars: b.party, type: '', amount: rem > 0 ? rem : r2(b.net) });
+    }
+    const rem = r2(netAmt - paid);
+    if (rem > 0.005) {
+      if (b.type === 'COUNTER_SALE' || (b.mode === 'CASH' && pays.length === 0)) {
+        debitRows.push({ particulars: 'CASH', type: 'Sale', amount: rem });
+        cashSale = r2(cashSale + rem);
+        cashInTotal = r2(cashInTotal + rem);
+      } else {
+        const partyLabel = b.walkin_name ? `${b.walkin_name} (${b.party})` : b.party;
+        debitRows.push({ particulars: partyLabel, type: 'Cr', amount: rem });
+        creditSale = r2(creditSale + rem);
       }
     }
   }
   totalSale = r2(totalSale);
-  totalCashSale = r2(totalCashSale);
-  if (totalCashSale > 0) {
-    debitRows.push({ particulars: 'CASH', type: 'Sale', amount: totalCashSale });
-  }
   if (totalSale > 0) {
     creditRows.push({ particulars: 'DAY SALE', type: 'Sale', amount: totalSale });
   }
@@ -2065,13 +2209,15 @@ function buildDayBookTFormat(from: string, to: string, ledger = 0) {
     debitRows.push({ particulars: 'DAY PURCHASE', type: 'Purc', amount: totalPurc });
   }
 
-  // Consolidate identical (particulars, type) rows for CASH
+  // Consolidate CASH, Bank/PhonePe/UPI, Cash Discount, Freight, Other Charges, Old Gold & Silver, and Round Off.
+  const ALWAYS_GROUP = new Set(['CASH', 'CASH DISCOUNT', 'FREIGHT', 'OTHER CHARGES', 'OLD GOLD & SILVER', 'ROUND OFF']);
   const groupRows = (list: TSideRow[]) => {
     const map = new Map<string, TSideRow>();
     const res: TSideRow[] = [];
     for (const r of list) {
-      const key = `${r.particulars.toUpperCase()}//${r.type.toUpperCase()}`;
-      if (r.particulars.toUpperCase() === 'CASH' && map.has(key)) {
+      const up = r.particulars.toUpperCase();
+      const key = `${up}//${r.type.toUpperCase()}`;
+      if ((ALWAYS_GROUP.has(up) || cashLedgers.has(up) || bankLedgers.has(up)) && map.has(key)) {
         const item = map.get(key)!;
         item.amount = r2(item.amount + r.amount);
       } else {
@@ -2094,7 +2240,21 @@ function buildDayBookTFormat(from: string, to: string, ledger = 0) {
     debit: finalDebit,
     totalCredit,
     totalDebit,
-    total: totalCredit
+    total: totalCredit,
+    summary: {
+      totalSaleNet,
+      totalSaleGross: totalSale,
+      cashSale,
+      bankSale,
+      creditSale,
+      cashInTotal,
+      bankInTotal,
+      cashOutTotal,
+      bankOutTotal,
+      cashDiscountGiven,
+      cashDiscountReceived,
+      bankModes: [...bankMap.values()].sort((a, b) => (b.received + b.paid) - (a.received + a.paid)),
+    },
   };
 }
 

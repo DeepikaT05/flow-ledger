@@ -21,12 +21,27 @@ interface TSideRow {
   type: string;
   amount: number;
 }
+interface TFormatSummary {
+  totalSaleNet: number;
+  totalSaleGross: number;
+  cashSale: number;
+  bankSale: number;
+  creditSale: number;
+  cashInTotal: number;
+  bankInTotal: number;
+  cashOutTotal: number;
+  bankOutTotal: number;
+  cashDiscountGiven: number;
+  cashDiscountReceived: number;
+  bankModes: { name: string; received: number; paid: number }[];
+}
 interface TFormatData {
   credit: TSideRow[];
   debit: TSideRow[];
   totalCredit: number;
   totalDebit: number;
   total: number;
+  summary?: TFormatSummary;
 }
 
 const f2 = (n: unknown) => Number(n ?? 0).toFixed(2);
@@ -196,6 +211,31 @@ function tformatHtml(title: string, company: any, from: string, to: string, data
         </tr>
       </tbody>
     </table>
+    ${data.summary ? (() => {
+      const s = data.summary;
+      const sumRow = (label: string, val: string, bold = false) =>
+        `<tr style="${bold ? 'font-weight:bold;border-top:1px dashed #333;' : ''}"><td style="padding:2px 6px;">${label}</td><td style="padding:2px 6px;text-align:right;">${val}</td></tr>`;
+      return `<div style="margin-top:14px; border:1px dashed #333; padding:6px 10px;">
+        <div style="font-weight:bold; font-size:12px; border-bottom:1px dashed #666; padding-bottom:3px; margin-bottom:4px;">DAY END SUMMARY (PAYMENT MODE &amp; DISCOUNT BREAKUP)</div>
+        <div style="display:flex; gap:24px; flex-wrap:wrap; font-size:12px;">
+          <table style="border-collapse:collapse; flex:1; min-width:240px;">
+            ${sumRow('Total Sale (Net)', f2(s.totalSaleNet), true)}
+            ${sumRow('Cash Received (Sales)', f2(s.cashSale))}
+            ${sumRow('Bank / PhonePe / UPI (Sales)', f2(s.bankSale))}
+            ${sumRow('Credit Sales (Party)', f2(s.creditSale))}
+            ${sumRow('Cash Discount Given', f2(s.cashDiscountGiven))}
+            ${s.cashDiscountReceived > 0 ? sumRow('Cash Discount Received', f2(s.cashDiscountReceived)) : ''}
+          </table>
+          <table style="border-collapse:collapse; flex:1; min-width:240px;">
+            ${sumRow('Total Cash Received (In)', f2(s.cashInTotal), true)}
+            ${sumRow('Total Bank / Online Received (In)', f2(s.bankInTotal))}
+            ${s.bankModes.map((m) => sumRow(`&nbsp;&nbsp;&bull; ${esc(m.name)}`, `In: ${f2(m.received)}${m.paid > 0 ? ` | Out: ${f2(m.paid)}` : ''}`)).join('')}
+            ${(s.cashOutTotal > 0 || s.bankOutTotal > 0) ? sumRow('Total Cash Paid (Out)', f2(s.cashOutTotal)) : ''}
+            ${s.bankOutTotal > 0 ? sumRow('Total Bank Paid (Out)', f2(s.bankOutTotal)) : ''}
+          </table>
+        </div>
+      </div>`;
+    })() : ''}
     <div style="text-align:center; margin-top:16px; font-weight:bold; font-size:12px;">*** End of Report ***</div>
   </div>`;
 }
@@ -221,6 +261,25 @@ function downloadTFormatCsv(name: string, data: TFormatData) {
     ]);
   }
   lines.push(['Total', '', f2(data.totalCredit), 'Total', '', f2(data.totalDebit)]);
+  if (data.summary) {
+    const s = data.summary;
+    lines.push(['']);
+    lines.push(['DAY END SUMMARY', 'AMOUNT']);
+    lines.push(['Total Sale (Net)', f2(s.totalSaleNet)]);
+    lines.push(['Cash Received (Sales)', f2(s.cashSale)]);
+    lines.push(['Bank / PhonePe / UPI (Sales)', f2(s.bankSale)]);
+    lines.push(['Credit Sales (Party)', f2(s.creditSale)]);
+    lines.push(['Cash Discount Given', f2(s.cashDiscountGiven)]);
+    if (s.cashDiscountReceived > 0) lines.push(['Cash Discount Received', f2(s.cashDiscountReceived)]);
+    lines.push(['Total Cash Received (In)', f2(s.cashInTotal)]);
+    lines.push(['Total Bank / Online Received (In)', f2(s.bankInTotal)]);
+    for (const m of s.bankModes) {
+      lines.push([`Bank: ${m.name} (In)`, f2(m.received)]);
+      if (m.paid > 0) lines.push([`Bank: ${m.name} (Out)`, f2(m.paid)]);
+    }
+    if (s.cashOutTotal > 0) lines.push(['Total Cash Paid (Out)', f2(s.cashOutTotal)]);
+    if (s.bankOutTotal > 0) lines.push(['Total Bank Paid (Out)', f2(s.bankOutTotal)]);
+  }
   const csvContent = lines.map((r) => r.map(q).join(',')).join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff' + csvContent], { type: 'text/csv' }));
