@@ -591,6 +591,71 @@ body.boot #bootfoot { display: flex; justify-content: space-between; align-items
 .bv-detail .kv { display: flex; justify-content: space-between; }
 .bv-main .marg-invoice .amt { white-space: nowrap; }
 
+/* ---------- SALE BOOK MODIFY + SALE AS ON + DETAIL PANEL (MARG exact) */
+.sb-modify { padding: 14px 20px; background: #c4dce8; font-family: "Courier New", Consolas, monospace; font-size: 16px; font-weight: bold; }
+.sb-mod-grid, .sb-mod-more { display: grid; grid-template-columns: 122px 18px 1fr; gap: 7px 6px; align-items: center; }
+.sb-mod-more { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #6a8a9e; }
+.sb-mod-grid .r { text-align: right; padding-right: 4px; }
+.sb-modify input, .sb-modify select { font-family: inherit; font-size: 15px; font-weight: bold; padding: 2px 6px; border: 1px solid #6b7d8a; background: #fff; color: #111; }
+.sb-modify input.sb-mod-no { background: #1e4a2c; color: #fff; border-color: #14331d; text-transform: uppercase; }
+.sb-modify input.sb-mod-dt { width: 138px; color: #0b2576; }
+.sb-modify input:focus, .sb-modify select:focus { outline: 2px solid #1e4a2c; outline-offset: 0; }
+
+.sb-screen { font-family: "Courier New", Consolas, monospace; height: 100%; display: grid; grid-template-columns: 1fr; grid-template-rows: auto 1fr; background: #f3f7ef; font-weight: bold; }
+.sb-screen.with-detail { grid-template-columns: 1fr 290px; }
+.sb-screen > .marg-bar { grid-column: 1 / -1; }
+.sb-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid #555; }
+.sb-cols, .sb-rows .sb-r { display: grid; grid-template-columns: 96px 68px 135px 1fr 145px 115px 96px 62px; gap: 6px; align-items: center; padding: 2px 8px; }
+.sb-cols { background: #e8f1eb; color: #0f4c5c; font-size: 15px; border-bottom: 1px solid #333; padding-top: 4px; padding-bottom: 4px; }
+.sb-cols .n, .sb-rows .n { text-align: right; }
+.sb-prn-h { display: flex; flex-direction: column; align-items: center; line-height: 1.05; }
+.sb-prn-h small { font-size: 10px; font-weight: normal; color: #222; letter-spacing: -.3px; }
+.sb-upl-h { text-align: center; font-size: 11px; line-height: 1.05; color: #0f4c5c; }
+.sb-rows { flex: 1; overflow: auto; font-size: 16px; background: #f7faf2; }
+.sb-rows .sb-r { white-space: nowrap; cursor: default; padding-top: 2px; padding-bottom: 2px; }
+.sb-rows .sb-r > span { overflow: hidden; text-overflow: ellipsis; }
+.sb-rows .sb-r.sel { background: #1e4a2c; color: #fff; }
+.sb-rows .sb-type { display: flex; justify-content: space-between; gap: 6px; }
+.sb-rows .sb-type b { font-weight: bold; }
+.sb-rows .sb-prn { display: grid; grid-template-columns: repeat(3, 1fr); text-align: center; font-size: 14px; }
+.sb-rows .sb-upl { text-align: center; font-size: 14px; }
+.sb-rows .empty { padding: 24px; color: #666; }
+
+.sb-find { display: flex; align-items: center; gap: 6px; padding: 3px 10px; border-top: 1px solid #333; background: #eaf2e8; font-size: 15px; color: #1b5c78; }
+.sb-find .brk { color: #000; font-weight: bold; }
+.sb-find-in { width: 220px; border: none; background: transparent; font-family: inherit; font-size: 15px; font-weight: bold; color: #000; outline: none; }
+.sb-find .sb-cnt { margin-left: auto; color: #333; font-size: 13px; }
+
+.sb-foot { display: grid; grid-template-columns: 1fr 1.15fr; border-top: 1px solid #666; background: #f3f7ef; padding: 6px 12px 8px; gap: 12px; font-size: 14px; min-height: 108px; }
+.sb-fl { display: flex; flex-direction: column; justify-content: space-between; border-right: 1px solid #aab8a8; padding-right: 10px; }
+.sb-party-nm { color: #184e77; font-size: 16px; min-height: 20px; }
+.sb-kv-row { display: flex; gap: 36px; }
+.sb-fr { display: flex; flex-direction: column; gap: 2px; }
+.sb-fr .sb-kv { display: grid; grid-template-columns: 95px 14px 1fr; align-items: center; }
+.sb-fr .sb-kv > span:first-child { color: #184e77; }
+.sb-fr .sb-kv.sb-split { grid-template-columns: 95px 14px 1fr 62px 14px 1fr; }
+.sb-fr .sb-kv.sb-split > span:first-child, .sb-fr .sb-kv.sb-split .lbl-cash { color: #b22222; font-weight: bold; }
+.sb-fr .sb-kv.sb-split b { color: #000; }
+
+.sb-detail { display: flex; flex-direction: column; min-height: 0; background: #f8faf7; border-left: 1px solid #333; font-size: 13px; overflow: auto; }
+.sb-det-head { display: grid; grid-template-columns: 1fr 82px 48px; background: #52796f; color: #fff; padding: 4px 8px; font-size: 12px; font-weight: bold; }
+.sb-det-body { display: flex; flex-direction: column; }
+.sb-det-sub { color: #1d4ed8; font-weight: bold; padding: 4px 8px 1px; font-size: 12px; }
+.sb-det-row3 { display: grid; grid-template-columns: 1fr 82px 48px; padding: 2px 8px 4px; font-size: 12px; color: #111; }
+.sb-det-bar { background: #52796f; color: #fff; padding: 2px 8px; font-size: 12px; font-weight: bold; letter-spacing: .3px; }
+.sb-det-line { padding: 2px 8px; font-size: 12px; color: #111; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sb-det-adj { display: grid; grid-template-columns: 1fr 76px 68px; gap: 4px; padding: 2px 8px; font-size: 11.5px; color: #111; }
+.sb-det-adj .n { text-align: right; }
+
+/* ---------- MARG Party Change <SURE>, Load Rates, and SAVE BILL confirm popups */
+.sb-sure-pop { background: #c83755; color: #fff; padding: 22px 26px; font-family: "Courier New", Consolas, monospace; font-size: 18px; font-weight: bold; border: 2px solid #8c1f37; box-shadow: 10px 10px 0 rgba(0,0,0,.45); display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.sb-sure-pop input { width: 96px; background: #1e4a2c; color: #fff; border: 1px solid #d5e6d8; padding: 2px 8px; font-family: inherit; font-size: 18px; font-weight: bold; text-transform: uppercase; letter-spacing: 1px; outline: none; }
+.sb-load-rates { background: #c4dce8; padding: 20px 26px 36px; font-family: "Courier New", Consolas, monospace; font-size: 18px; font-weight: bold; display: flex; align-items: center; gap: 16px; }
+.sb-load-rates select { font-family: inherit; font-size: 16px; font-weight: bold; padding: 2px 10px; min-width: 90px; }
+.sb-save-pop { background: #52796f; padding: 22px 26px; border: 2px solid #354f52; box-shadow: 10px 10px 0 rgba(0,0,0,.45); display: flex; gap: 18px; justify-content: center; }
+.sb-save-pop button { min-width: 118px; min-height: 52px; font: bold 15px Tahoma, sans-serif; color: #000; background: #e2e2e2; border: 2px solid #999; cursor: pointer; }
+.sb-save-pop button:focus { outline: 2px solid #1c6ef2; outline-offset: -4px; background: #eef4fc; }
+
 /* ---------- LEDGER ACCOUNTS / LEDGER DISPLAY (MARG classic) */
 .la-screen { font-family: "Courier New", Consolas, monospace; height: 100%; display: grid; grid-template-columns: 1fr 340px; grid-template-rows: auto 1fr; background: #f2f7ee; font-weight: bold; }
 .la-screen > .marg-bar { grid-column: 1 / -1; font-size: 18px; padding: 5px 12px; font-weight: bold; }

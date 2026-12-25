@@ -737,7 +737,87 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     renderTotals();
   };
 
-  function setParty(l: Ledger) {
+  /** MARG crimson popup: WANT TO CHANGE PARTY <SURE> : [ SURE ] (Screenshot 7). */
+  function confirmPartyChangeSure(): Promise<boolean> {
+    return new Promise((resolve) => {
+      const pw = openWin('WANT TO CHANGE PARTY', 'small');
+      pw.el.classList.add('marg');
+      pw.el.classList.remove('small');
+      pw.el.style.border = 'none';
+      pw.el.style.background = 'transparent';
+      pw.el.style.boxShadow = 'none';
+      pw.setFoot('');
+      pw.body.style.background = 'transparent';
+      pw.body.innerHTML = `<div class="sb-sure-pop"><span>WANT TO CHANGE PARTY &lt;SURE&gt; :</span><input class="sure-in" maxlength="10" autocomplete="off" spellcheck="false"></div>`;
+      const inp = pw.body.querySelector('.sure-in') as HTMLInputElement;
+      let done = false;
+      const finish = (ok: boolean) => { if (done) return; done = true; pw.close(); resolve(ok); };
+      setTimeout(() => { inp.focus(); inp.select(); }, 0);
+      pw.onKey = (_e, k) => {
+        if (k === 'Escape') { finish(false); return true; }
+        if (k === 'Enter') {
+          if (inp.value.trim().toUpperCase() === 'SURE') { finish(true); return true; }
+          toast('Type SURE to change party, or press Esc to cancel', true);
+          inp.focus(); inp.select();
+          return true;
+        }
+        return false;
+      };
+    });
+  }
+
+  /** MARG CHANGE popup: Load Rates : [ No / Yes ] (Screenshot 9). */
+  function askLoadRates(): Promise<boolean> {
+    return new Promise((resolve) => {
+      const pw = margPop('CHANGE', '<span><b>Enter</b>-OK</span><span><b>Y/N/Space</b>-Change</span><span><b>Esc</b>-No</span>', '420px');
+      const box = h('div', { class: 'sb-load-rates' });
+      box.innerHTML = `<span>Load Rates</span><span>:</span><select><option value="No">No</option><option value="Yes">Yes</option></select>`;
+      pw.body.append(box);
+      const sel = box.querySelector('select') as HTMLSelectElement;
+      let done = false;
+      const finish = (yes: boolean) => { if (done) return; done = true; pw.close(); resolve(yes); };
+      setTimeout(() => sel.focus(), 0);
+      pw.onKey = (_e, k) => {
+        if (k === 'Escape') { finish(false); return true; }
+        if (k === 'Y' || k === 'y') { sel.value = 'Yes'; return true; }
+        if (k === 'N' || k === 'n') { sel.value = 'No'; return true; }
+        if (k === 'Space') { sel.value = sel.value === 'Yes' ? 'No' : 'Yes'; return true; }
+        if (k === 'Enter') { finish(sel.value === 'Yes'); return true; }
+        return false;
+      };
+    });
+  }
+
+  /** MARG centered teal confirmation over MODE OF PAYMENT: [ SAVE BILL ] [ EXIT ] (Screenshot 11). */
+  function confirmSaveBillPop(): Promise<'save' | 'exit'> {
+    return new Promise((resolve) => {
+      const pw = openWin('SAVE BILL', 'small');
+      pw.el.classList.add('marg');
+      pw.el.classList.remove('small');
+      pw.el.style.border = 'none';
+      pw.el.style.background = 'transparent';
+      pw.el.style.boxShadow = 'none';
+      pw.setFoot('');
+      pw.body.style.background = 'transparent';
+      pw.body.innerHTML = `<div class="sb-save-pop"><button type="button" data-v="save">SAVE BILL</button><button type="button" data-v="exit">EXIT</button></div>`;
+      const btns = [...pw.body.querySelectorAll('button')] as HTMLButtonElement[];
+      let done = false;
+      const finish = (v: 'save' | 'exit') => { if (done) return; done = true; pw.close(); resolve(v); };
+      btns.forEach((b) => b.addEventListener('click', () => finish(b.dataset.v as 'save' | 'exit')));
+      setTimeout(() => btns[0].focus(), 0);
+      pw.onKey = (_e, k) => {
+        if (k === 'Escape') { finish('exit'); return true; }
+        if (k === 'Enter') { finish(document.activeElement === btns[1] ? 'exit' : 'save'); return true; }
+        if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'Tab') {
+          btns[document.activeElement === btns[0] ? 1 : 0].focus();
+          return true;
+        }
+        return false;
+      };
+    });
+  }
+
+  function setParty(l: Ledger, reloadRates = true) {
     party = l;
     nameI.value = l.name.toUpperCase();
     setFooterAccountNo(l.account_no, l.name);
@@ -751,7 +831,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       const dr = (l.default_selling_rate || '').toUpperCase();
       billRateType = (dr === 'A' || dr === 'B') ? dr : '';
       if (rateTypeI) rateTypeI.value = billRateType;
-      reapplyRateType();
+      if (reloadRates) reapplyRateType();
     }
     dirty = true;
   }
@@ -764,7 +844,21 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     try {
       const l = await pickParty();
       if (!l) { dateI.focus(); return; }
-      setParty(l);
+      const isPartyChange = Boolean(editing && party && l.id !== party.id);
+      let reloadRates = true;
+      if (isPartyChange) {
+        const sure = await confirmPartyChangeSure();
+        if (!sure) {
+          toast('Party change cancelled');
+          dateI.focus();
+          return;
+        }
+        reloadRates = rows.some((x) => x.item_id) ? await askLoadRates() : false;
+      }
+      setParty(l, reloadRates);
+      if (isPartyChange && !isPurchase(type) && type === 'SALE') {
+        setBar('GST INVOICE ALTERATION');
+      }
       if (l.group_name === 'Cash-in-hand') {
         const wk = await partyDetail(company, walkin);
         if (wk) walkin = wk;
@@ -1276,7 +1370,21 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       const amountOf = (id: number) => payments.find((x) => x.ledger_id === id)?.amount ?? 0;
 
       let done = false;
+      let confirmingSave = false;
       const finish = (v: 'saved' | 'back') => { if (done) return; done = true; p.close(); resolve(v); };
+      const trySaveBill = async () => {
+        if (confirmingSave) return;
+        commit();
+        if (!canSavePayment()) return;
+        confirmingSave = true;
+        try {
+          const choice = await confirmSaveBillPop();
+          if (choice === 'save') finish('saved');
+          else finish('back');
+        } finally {
+          confirmingSave = false;
+        }
+      };
       const isCashOnly = type === 'COUNTER_SALE' || party?.group_name === 'Cash-in-hand';
       const canSavePayment = () => {
         if (!isCashOnly || net <= 0.005) return true;
@@ -1340,10 +1448,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
 
         const saveBtn = box.querySelector('.btn-pay-save') as HTMLButtonElement | null;
         if (saveBtn) {
-          saveBtn.onclick = () => {
-            commit();
-            if (canSavePayment()) finish('saved');
-          };
+          saveBtn.onclick = () => { trySaveBill(); };
         }
 
         const el = box.querySelector('.amt-in') as HTMLInputElement | null;
@@ -1355,8 +1460,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
               commit();
               const rec = r2(payments.reduce((s, x) => s + x.amount, 0));
               if (rec >= net || r2(net - rec) <= 0.001 || sel >= modes.length - 1) {
-                // Fully received, or last mode reached → save; any balance stays as credit.
-                if (canSavePayment()) finish('saved');
+                // Fully received, or last mode reached → confirm SAVE BILL / EXIT.
+                trySaveBill();
               } else {
                 sel++;
                 draw();
@@ -1380,8 +1485,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
             } else if (e.key === 'End' || e.key === 'F10') {
               e.preventDefault();
               e.stopPropagation();
-              commit();
-              if (canSavePayment()) finish('saved');
+              trySaveBill();
             }
           };
           setTimeout(() => {
@@ -1395,15 +1499,13 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       p.el.querySelector('.win-foot, .marg-foot')?.addEventListener('click', (e) => {
         const target = e.target as HTMLElement;
         if (target.textContent?.includes('Save')) {
-          commit();
-          if (canSavePayment()) finish('saved');
+          trySaveBill();
         }
       });
 
       p.onKey = (_e, k) => {
         if (k === 'End' || k === 'F10' || k === 'Ctrl+W') {
-          commit();
-          if (canSavePayment()) finish('saved');
+          trySaveBill();
           return true;
         }
         if (k === 'Escape') { finish('back'); return true; }
@@ -1413,7 +1515,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
           commit();
           const rec = r2(payments.reduce((s, x) => s + x.amount, 0));
           if (rec >= net || r2(net - rec) <= 0.001 || sel >= modes.length - 1) {
-            if (canSavePayment()) finish('saved');
+            trySaveBill();
           } else {
             sel++;
             draw();
@@ -1783,11 +1885,11 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   w.beforeEsc = async () => {
     const hasItems = rows.some((r) => r.item_id);
     if (!dirty && !hasItems && !party) return true;
-    return margConfirm('Exit W/o Save');
+    return margConfirm('Exit W/o Save', false);
   };
   w.setFoot('<span><b>Enter</b>-Next</span><span><b>F4</b>-Party</span><span><b>←</b>-Bill No.</span><span><b>Ctrl+W/End/F10</b>-Save</span><span><b>Ctrl+Del</b>-Delete Row</span>' +
     '<span><b>F2</b>-New Bill</span>' + (storeAware ? '<span><b>Alt+S</b>-Store</span>' : '') + '<span><b>F11</b>-Return Cash</span><span><b>Alt+F10</b>-Profit</span><span><b>Esc</b>-Exit</span>');
-  setBar(ENTRY_TITLE[type]);
+  setBar(billId ? `${FOOT_LABEL[type] ?? type} ALTERATION` : ENTRY_TITLE[type]);
 
   if (billId) {
     const b = await api<any>(`/bills/${billId}`);

@@ -206,10 +206,17 @@ export async function billAlteration(list: BillRef[], index: number, onChange?: 
         return;
       case 'print': {
         const n = await margNumber('No. of Copies', 1);
-        if (n) (await import('./billing.ts')).printCopies(b.id, n);
+        if (n) {
+          api(`/bills/${b.id}/print`, { method: 'POST' }).catch(() => {});
+          (await import('./billing.ts')).printCopies(b.id, n);
+        }
         return;
       }
-      case 'view': (await import('./billing.ts')).printBill(b.id); return;
+      case 'view': {
+        api(`/bills/${b.id}/print`, { method: 'POST' }).catch(() => {});
+        (await import('./billing.ts')).printBill(b.id);
+        return;
+      }
       case 'email': {
         const pEmail = (() => { try { return JSON.parse(String(party?.details || '{}')).email || ''; } catch { return ''; } })();
         if (pEmail) toast(`Party email: ${pEmail} — opening invoice preview to export/share`);

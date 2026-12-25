@@ -13,6 +13,14 @@ import { addExportToMargBar } from './export.ts';
 interface Row {
   source: 'BILL' | 'VOUCHER'; source_id: number; vtype: string; type: string; date: string; no: string;
   party: string; remark: string; narration: string; debit: number; credit: number;
+  // Extended Sale Book ("SALE AS ON") fields:
+  party_id?: number; walkin_name?: string; walkin_mobile?: string; walkin_address?: string;
+  party_phone?: string; party_address?: string; dl_no?: string; st_no?: string;
+  mode?: string; net?: number; received?: number; cash_amt?: number; credit_amt?: number;
+  print_count?: number; modify_count?: number; created_at?: string; created_by_name?: string;
+  item_count?: number;
+  items?: { name: string; qty: number; free: number }[];
+  adjustments?: { label: string; date: string; amount: number }[];
 }
 type Kind = 'DAY' | 'SALE';
 
@@ -319,22 +327,30 @@ function downloadCsv(name: string, rows: Row[]) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+type SaleBillType = 'ALL' | 'CASH' | 'CREDIT' | 'COUNTER_SALE' | 'SALE_CHALLAN' | 'SALE_RETURN';
 interface SaleModifyFilter {
-  billNo: string; modeFor: 'Edit' | 'View' | 'Delete'; from: string; to: string; ledger: Ledger | null;
+  billNo: string; modeFor: 'Edit' | 'View' | 'Delete'; from: string; to: string;
+  ledger: Ledger | null; billType: SaleBillType; more: boolean; minAmt: string; maxAmt: string;
 }
 
-/** SALE BOOK → MODIFY dialog (Screenshot 2): No. ?, For, Period, From..To, Filter. */
+/** SALE BOOK → MODIFY dialog (Screenshot 1): No. ?, For, Period, From..To, Filter, Bill Type, More. */
 function saleModifyBox(from: string, to: string): Promise<SaleModifyFilter | null> {
   return new Promise((resolve) => {
-    const p = margPop('MODIFY', '<span><b>Enter</b>-Next</span><span><b>Esc</b>-Exit</span>', '460px');
-    const box = h('div', { style: 'padding:14px 18px;background:#b8c9d9;font-family:"Courier New",monospace;font-size:15px;font-weight:bold;' });
+    const p = margPop('MODIFY', '<span><b>Enter</b>-Next</span><span><b>Esc</b>-Exit</span>', '470px');
+    const box = h('div', { class: 'sb-modify' });
     box.innerHTML = `
-      <div style="display:grid;grid-template-columns:110px 18px 1fr;gap:6px 4px;align-items:center;">
-        <span>No. ?</span><span>:</span><input data-f="no" placeholder="All Bills" style="background:#1e4a2c;color:#fff;border:1px solid #333;padding:2px 6px;font-family:inherit;font-size:15px;font-weight:bold;text-transform:uppercase;">
-        <span>For</span><span>:</span><select data-f="for" style="font-family:inherit;font-size:14px;font-weight:bold;padding:2px;"><option>Edit</option><option>View</option><option>Delete</option></select>
-        <select data-f="preset" style="font-family:inherit;font-size:13px;font-weight:bold;padding:2px;"><option value="custom">Custom</option><option value="today">Today</option><option value="month">This Month</option></select><span>:</span><input data-f="from" value="${dmy(from)}" style="font-family:inherit;font-size:15px;font-weight:bold;padding:2px 6px;width:130px;color:#0b2576;">
-        <span style="text-align:right;padding-right:6px;">To</span><span>:</span><input data-f="to" value="${dmy(to)}" style="font-family:inherit;font-size:15px;font-weight:bold;padding:2px 6px;width:130px;color:#0b2576;">
-        <span>Filter</span><span>:</span><select data-f="filter" style="font-family:inherit;font-size:14px;font-weight:bold;padding:2px;"><option value="ALL">All Ledger</option><option value="ONE">Selected Ledger</option></select>
+      <div class="sb-mod-grid">
+        <span>No. ?</span><span>:</span><input data-f="no" placeholder="All Bills" class="sb-mod-no">
+        <span>For</span><span>:</span><select data-f="for"><option>Edit</option><option>View</option><option>Delete</option></select>
+        <select data-f="preset"><option value="custom">Custom</option><option value="today">Today</option><option value="month">This Month</option><option value="year">This Year</option></select><span>:</span><input data-f="from" value="${dmy(from)}" class="sb-mod-dt">
+        <span class="r">To</span><span>:</span><input data-f="to" value="${dmy(to)}" class="sb-mod-dt">
+        <span>Filter</span><span>:</span><select data-f="filter"><option value="ALL">All Ledger</option><option value="ONE">Selected Ledger</option></select>
+        <span>Bill Type</span><span>:</span><select data-f="btype"><option value="ALL">All</option><option value="CASH">Cash</option><option value="CREDIT">Credit</option><option value="COUNTER_SALE">Counter Sale</option><option value="SALE_CHALLAN">Sale Challan</option><option value="SALE_RETURN">Sale Return</option></select>
+        <span>More</span><span>:</span><select data-f="more" style="width:72px;"><option value="No">No</option><option value="Yes">Yes</option></select>
+      </div>
+      <div class="sb-mod-more" style="display:none">
+        <span>Min Amt</span><span>:</span><input data-f="min" type="number" step="0.01" placeholder="0.00">
+        <span>Max Amt</span><span>:</span><input data-f="max" type="number" step="0.01" placeholder="Any">
       </div>`;
     p.body.append(box);
     const noI = box.querySelector('[data-f=no]') as HTMLInputElement;
@@ -343,12 +359,30 @@ function saleModifyBox(from: string, to: string): Promise<SaleModifyFilter | nul
     const fromI = box.querySelector('[data-f=from]') as HTMLInputElement;
     const toI = box.querySelector('[data-f=to]') as HTMLInputElement;
     const filtS = box.querySelector('[data-f=filter]') as HTMLSelectElement;
-    const fields = [noI, forS, preS, fromI, toI, filtS] as HTMLElement[];
+    const btypeS = box.querySelector('[data-f=btype]') as HTMLSelectElement;
+    const moreS = box.querySelector('[data-f=more]') as HTMLSelectElement;
+    const moreBox = box.querySelector('.sb-mod-more') as HTMLElement;
+    const minI = box.querySelector('[data-f=min]') as HTMLInputElement;
+    const maxI = box.querySelector('[data-f=max]') as HTMLInputElement;
+
+    const getFields = () => (moreS.value === 'Yes'
+      ? [noI, forS, preS, fromI, toI, filtS, btypeS, moreS, minI, maxI]
+      : [noI, forS, preS, fromI, toI, filtS, btypeS, moreS]) as HTMLElement[];
+
     preS.addEventListener('change', () => {
       const t = today();
       if (preS.value === 'today') { fromI.value = dmy(t); toI.value = dmy(t); }
       else if (preS.value === 'month') { fromI.value = dmy(`${t.slice(0, 7)}-01`); toI.value = dmy(t); }
+      else if (preS.value === 'year') {
+        const y = Number(t.slice(0, 4)), m = Number(t.slice(5, 7));
+        fromI.value = dmy(`${m < 4 ? y - 1 : y}-04-01`);
+        toI.value = dmy(t);
+      }
     });
+    moreS.addEventListener('change', () => {
+      moreBox.style.display = moreS.value === 'Yes' ? 'grid' : 'none';
+    });
+
     let done = false;
     const finish = (v: SaleModifyFilter | null) => { if (done) return; done = true; p.close(); resolve(v); };
     const go = async () => {
@@ -357,13 +391,28 @@ function saleModifyBox(from: string, to: string): Promise<SaleModifyFilter | nul
       if (f > t) { toast('FROM date is after TO date', true); fromI.focus(); return; }
       let ledger: Ledger | null = null;
       if (filtS.value === 'ONE') { ledger = await pickParty(); if (!ledger) { filtS.focus(); return; } }
-      finish({ billNo: noI.value.trim().toUpperCase(), modeFor: forS.value as 'Edit' | 'View' | 'Delete', from: f, to: t, ledger });
+      finish({
+        billNo: noI.value.trim().toUpperCase(),
+        modeFor: forS.value as 'Edit' | 'View' | 'Delete',
+        from: f, to: t, ledger,
+        billType: btypeS.value as SaleBillType,
+        more: moreS.value === 'Yes',
+        minAmt: minI.value.trim(),
+        maxAmt: maxI.value.trim(),
+      });
     };
     noI.focus();
     p.onKey = (_e, k) => {
+      const fields = getFields();
       const el = document.activeElement as HTMLElement;
       const i = fields.indexOf(el);
-      if (k === 'Enter') { if (i < fields.length - 1) { fields[i + 1].focus(); (fields[i + 1] as HTMLInputElement).select?.(); } else go(); return true; }
+      if (k === 'Enter') {
+        if (i >= 0 && i < fields.length - 1) {
+          fields[i + 1].focus();
+          (fields[i + 1] as HTMLInputElement).select?.();
+        } else go();
+        return true;
+      }
       if (k === 'ArrowUp' && el.tagName !== 'SELECT' && i > 0) { fields[i - 1].focus(); return true; }
       if (k === 'Escape') { finish(null); return true; }
       return false;
@@ -371,25 +420,288 @@ function saleModifyBox(from: string, to: string): Promise<SaleModifyFilter | nul
   });
 }
 
+// ------------------------------------------------------------------ SALE AS ON (MARG Sale Book)
+async function saleBookScreen(saleFilter: SaleModifyFilter) {
+  let from = saleFilter.from;
+  let to = saleFilter.to;
+  const ledger = saleFilter.ledger;
+  const billNoFilter = saleFilter.billNo;
+  const billType = saleFilter.billType;
+  const modeFor = saleFilter.modeFor;
+  const minAmt = saleFilter.more ? saleFilter.minAmt : '';
+  const maxAmt = saleFilter.more ? saleFilter.maxAmt : '';
+  const company = await api<any>('/company');
+
+  const w = openWin(`SALE AS ON ${dmy(to)}`, 'full', '');
+  w.el.classList.add('marg');
+  w.setFoot('<span><b>F2/Tab</b>-Detail</span><span><b>F3</b>-Sale</span><span><b>F4</b>-Date</span><span><b>F5</b>-Index</span><span><b>F6</b>-Status</span><span><b>Ins/F8</b>-Edit</span><span><b>F10</b>-Print</span><span><b>Del</b>-Delete</span><span><b>Alt+X</b>-CSV</span><span><b>Esc</b>-Exit</span>');
+
+  const screen = h('div', { class: 'sb-screen' });
+  const bar = margBar(`SALE AS ON ${dmy(to)}`);
+  const setBarTitle = (t: string) => { const sp = bar.querySelector('.marg-bar-title'); if (sp) sp.textContent = t; };
+  let allRows: Row[] = [];
+  let rows: Row[] = [];
+  let sel = 0;
+  let showDetail = false;
+  let sortMode: 'DATE' | 'PARTY' | 'AMOUNT' | 'NO' = 'DATE';
+
+  const exportCsvNow = () => {
+    downloadCsv(`SALE_BOOK_${from}_${to}.csv`, rows);
+    toast('CSV file downloaded');
+  };
+  addExportToMargBar(bar, { onCsv: exportCsvNow, onPdf: () => printFlow() });
+
+  screen.innerHTML = `
+    <div class="sb-main">
+      <div class="sb-cols">
+        <span>NO.</span><span>DATE</span><span>MOBILE</span><span>PATIENT</span><span>TYPE</span>
+        <span class="n">AMOUNT</span>
+        <span class="sb-prn-h"><b>PRINTS</b><small>Total Modify Curr.</small></span>
+        <span class="sb-upl-h">Upload<br>Server</span>
+      </div>
+      <div class="sb-rows"></div>
+      <div class="sb-find"><span>Find ? &gt;&gt;</span><span class="brk">[</span><input class="sb-find-in" autocomplete="off" spellcheck="false"><span class="brk">]</span><span class="sb-cnt"></span></div>
+      <div class="sb-foot">
+        <div class="sb-fl">
+          <div class="sb-party-nm"></div>
+          <div class="sb-kv"><span>Ph. :</span><b class="sb-ph"></b></div>
+          <div class="sb-kv-row"><span>DL.No: <b class="sb-dl"></b></span><span>ST.No.: <b class="sb-st"></b></span></div>
+        </div>
+        <div class="sb-fr">
+          <div class="sb-kv"><span>Dr.Detail</span><span>:</span><b></b></div>
+          <div class="sb-kv"><span>Patient</span><span>:</span><b class="sb-pat"></b></div>
+          <div class="sb-kv"><span>Address</span><span>:</span><b class="sb-addr"></b></div>
+          <div class="sb-kv"><span>User ID</span><span>:</span><b class="sb-uid"></b></div>
+          <div class="sb-kv sb-split"><span>Credit</span><span>:</span><b class="sb-cr"></b><span class="lbl-cash">Cash</span><span>:</span><b class="sb-ca"></b></div>
+        </div>
+      </div>
+    </div>
+    <aside class="sb-detail" style="display:none">
+      <div class="sb-det-head"><span>USER</span><span>DATE</span><span>TIME</span></div>
+      <div class="sb-det-body"></div>
+    </aside>`;
+  screen.prepend(bar);
+  w.body.append(screen);
+
+  const rowsBox = screen.querySelector('.sb-rows') as HTMLElement;
+  const findIn = screen.querySelector('.sb-find-in') as HTMLInputElement;
+  const detAside = screen.querySelector('.sb-detail') as HTMLElement;
+  const detBody = screen.querySelector('.sb-det-body') as HTMLElement;
+
+  const shortParty = (r: Row) => {
+    const nm = (r.party || '').trim().toUpperCase();
+    return nm.length > 6 ? nm.slice(0, 6) : nm;
+  };
+  const timeOf = (ts?: string) => (ts && ts.length >= 16 ? ts.slice(11, 16) : '');
+
+  function renderDetail() {
+    screen.classList.toggle('with-detail', showDetail);
+    detAside.style.display = showDetail ? 'flex' : 'none';
+    if (!showDetail) return;
+    const r = rows[sel];
+    if (!r) { detBody.innerHTML = ''; return; }
+    const userLabel = (r.created_by_name || 'USER').toUpperCase();
+    const tStr = timeOf(r.created_at);
+    const adjs = r.adjustments ?? [];
+    const items = r.items ?? [];
+    detBody.innerHTML = `
+      <div class="sb-det-sub">CREATED BY</div>
+      <div class="sb-det-row3"><span>${esc(userLabel)}</span><span>${dmy(r.date)}</span><span>${esc(tStr)}</span></div>
+      <div class="sb-det-bar">BILL DETAIL</div>
+      <div class="sb-det-line">Amount:${f2(r.net ?? r.debit)}</div>
+      <div class="sb-det-line">Email : No Sms/wp : No</div>
+      <div class="sb-det-bar">OUTSTANDING ADJUSTMENT</div>
+      ${adjs.map((a) => `<div class="sb-det-adj"><span>${esc(a.label)}</span><span>${dmy(a.date)}</span><span class="n">${f2(a.amount)}</span></div>`).join('')}
+      <div class="sb-det-bar">ITEM DETAIL</div>
+      ${items.map((it) => `<div class="sb-det-line">${it.qty}${it.free ? `+${it.free}` : ''}-${esc(it.name)}</div>`).join('')}`;
+  }
+
+  function renderFooter() {
+    const r = rows[sel];
+    (screen.querySelector('.sb-party-nm') as HTMLElement).textContent = r ? r.party.toUpperCase() : '';
+    (screen.querySelector('.sb-ph') as HTMLElement).textContent = r ? (r.walkin_mobile || r.party_phone || '') : '';
+    (screen.querySelector('.sb-dl') as HTMLElement).textContent = r?.dl_no ?? '';
+    (screen.querySelector('.sb-st') as HTMLElement).textContent = r?.st_no ?? '';
+    (screen.querySelector('.sb-pat') as HTMLElement).textContent = r?.walkin_name ?? '';
+    (screen.querySelector('.sb-addr') as HTMLElement).textContent = r ? (r.walkin_address || r.party_address || '') : '';
+    const uidEl = screen.querySelector('.sb-uid') as HTMLElement;
+    uidEl.textContent = r ? `${(r.created_by_name || 'USER').toUpperCase()}${timeOf(r.created_at) ? ` At ${timeOf(r.created_at)}` : ''} Item ${r.item_count ?? 0}` : '';
+    (screen.querySelector('.sb-cr') as HTMLElement).textContent = r ? f2(r.credit_amt ?? 0) : '';
+    (screen.querySelector('.sb-ca') as HTMLElement).textContent = r ? f2(r.cash_amt ?? 0) : '';
+    (screen.querySelector('.sb-cnt') as HTMLElement).textContent = `Bills: ${rows.length} | Total: ${f2(rows.reduce((s, x) => s + Number(x.net ?? x.debit), 0))}`;
+  }
+
+  function draw() {
+    setBarTitle(`SALE AS ON ${dmy(to)}${ledger ? ` - ${ledger.name.toUpperCase()}` : ''}${billType !== 'ALL' ? ` [${billType}]` : ''}`);
+    rowsBox.innerHTML = rows.length ? rows.map((r, i) => {
+      const mobileCol = r.walkin_mobile || (r.party.toUpperCase() === 'CASH' ? 'CASH' : r.party.toUpperCase());
+      const patientCol = r.walkin_name || (r.walkin_mobile ? r.party.toUpperCase() : '');
+      const prnTotal = r.print_count ? String(r.print_count) : '-';
+      const prnMod = r.modify_count ? String(r.modify_count) : '';
+      return `<div class="sb-r${i === sel ? ' sel' : ''}" data-i="${i}">
+        <span>${esc(r.no)}</span>
+        <span>${dm(r.date)}</span>
+        <span>${esc(mobileCol)}</span>
+        <span>${esc(patientCol)}</span>
+        <span class="sb-type"><span>${esc(shortParty(r))}</span><b>${esc(r.mode || 'CREDIT')}</b></span>
+        <span class="n">${f2(r.net ?? r.debit)}</span>
+        <span class="sb-prn"><span>${prnTotal}</span><span>${prnMod}</span><span></span></span>
+        <span class="sb-upl">[x]</span>
+      </div>`;
+    }).join('') : '<div class="empty">No sale bills in this period</div>';
+    rowsBox.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
+    renderFooter();
+    renderDetail();
+  }
+
+  function applyFind() {
+    const q = findIn.value.trim().toLowerCase();
+    let list = !q ? [...allRows] : allRows.filter((r) =>
+      `${r.no} ${r.party} ${r.walkin_name ?? ''} ${r.walkin_mobile ?? ''} ${r.party_phone ?? ''} ${r.net ?? r.debit} ${r.mode ?? ''}`
+        .toLowerCase().includes(q));
+    if (sortMode === 'PARTY') list.sort((a, b) => a.party.localeCompare(b.party) || a.date.localeCompare(b.date));
+    else if (sortMode === 'AMOUNT') list.sort((a, b) => Number(b.net ?? b.debit) - Number(a.net ?? a.debit));
+    else if (sortMode === 'NO') list.sort((a, b) => a.no.localeCompare(b.no));
+    rows = list;
+    sel = Math.min(sel, Math.max(0, rows.length - 1));
+    draw();
+  }
+
+  async function load() {
+    const qs = new URLSearchParams({ from, to, billType });
+    if (ledger) qs.set('ledger', String(ledger.id));
+    if (billNoFilter) qs.set('billNo', billNoFilter);
+    if (minAmt) qs.set('minAmt', minAmt);
+    if (maxAmt) qs.set('maxAmt', maxAmt);
+    allRows = await api<Row[]>(`/reports/sale-book?${qs.toString()}`);
+    applyFind();
+  }
+
+  async function printFlow() {
+    const { act, opts } = await printingBox();
+    if (act === 'cancel') return;
+    if (opts.fmt === 'T') {
+      const tdata = await api<TFormatData>(`/reports/day-book-tformat?from=${from}&to=${to}${ledger ? `&ledger=${ledger.id}` : ''}`);
+      if (act === 'excel') { downloadTFormatCsv(`SALE_BOOK_TFormat_${from}_${to}.csv`, tdata); toast('CSV file downloaded'); return; }
+      const html = tformatHtml('SALE BOOK', company, from, to, tdata, opts);
+      if (act === 'view') {
+        const pv = openWin('View - SALE BOOK', 'wide', '<span><b>Ctrl+P</b> Print</span><span><b>Esc</b> Close</span>');
+        pv.body.append(h('div', { class: 'print-area' }, html));
+        pv.onKey = (_e, k) => { if (k === 'Ctrl+P') { import('./billing.ts').then((m) => m.printHtml(html, 1)); return true; } return false; };
+        return;
+      }
+      (await import('./billing.ts')).printHtml(html, 1);
+      return;
+    }
+    if (act === 'excel') { downloadCsv(`SALE_BOOK_${from}_${to}.csv`, rows); toast('CSV file downloaded'); return; }
+    const html = bookHtml('SALE BOOK', company, from, to, rows, opts);
+    if (act === 'view') {
+      const pv = openWin('View - SALE BOOK', 'wide', '<span><b>Ctrl+P</b> Print</span><span><b>Esc</b> Close</span>');
+      pv.body.append(h('div', { class: 'print-area' }, html));
+      pv.onKey = (_e, k) => { if (k === 'Ctrl+P') { import('./billing.ts').then((m) => m.printHtml(html, 1)); return true; } return false; };
+      return;
+    }
+    (await import('./billing.ts')).printHtml(html, 1);
+  }
+
+  function openBill(r: Row, directEdit = false) {
+    if (modeFor === 'Delete' && !directEdit) { remove(r); return; }
+    if (directEdit) {
+      if (!canAction(`bill.list:${r.vtype}`)) { toast('Access denied — your role cannot modify bills', true); return; }
+      import('./sale.ts').then((m) => m.saleEntry(r.vtype, r.source_id));
+      return;
+    }
+    const bills = [...new Map(rows.map((x) => [x.source_id, { id: x.source_id, type: x.vtype }])).values()];
+    const at = bills.findIndex((x) => x.id === r.source_id);
+    import('./billview.ts').then((m) => m.billAlteration(bills, at, () => load()));
+  }
+
+  async function remove(r: Row) {
+    if (!canDelete()) { toast(NO_DELETE, true); return; }
+    const what = `Bill ${r.no ?? ''}${r.party ? ` (${r.party})` : ''}`;
+    if (!(await confirmBox(`Delete ${what} ?`, false))) return;
+    try {
+      await api(`/bills/${r.source_id}`, { method: 'DELETE' });
+      toast(`${what} deleted`);
+      load();
+    } catch (err) { toast((err as Error).message, true); }
+  }
+
+  const toggleDetail = () => { showDetail = !showDetail; renderDetail(); };
+  const cycleSort = () => {
+    const order: ('DATE' | 'PARTY' | 'AMOUNT' | 'NO')[] = ['DATE', 'PARTY', 'AMOUNT', 'NO'];
+    sortMode = order[(order.indexOf(sortMode) + 1) % order.length];
+    toast(`Sorted by ${sortMode}`);
+    applyFind();
+  };
+
+  findIn.addEventListener('input', applyFind);
+  rowsBox.addEventListener('click', (e) => {
+    const el = (e.target as HTMLElement).closest('[data-i]') as HTMLElement | null;
+    if (el) { sel = Number(el.dataset.i); draw(); }
+  });
+  rowsBox.addEventListener('dblclick', (e) => {
+    const el = (e.target as HTMLElement).closest('[data-i]') as HTMLElement | null;
+    if (el) { sel = Number(el.dataset.i); draw(); if (rows[sel]) openBill(rows[sel]); }
+  });
+  w.el.querySelector('.win-foot')?.addEventListener('click', (e) => {
+    const txt = (e.target as HTMLElement).closest('span')?.textContent || '';
+    if (txt.includes('Detail')) toggleDetail();
+    else if (txt.includes('Sale')) import('./sale.ts').then((m) => m.saleEntry('SALE'));
+    else if (txt.includes('Date')) periodBox('SALE BOOK', from, to, false).then((p) => { if (p) { from = p.from; to = p.to; load(); } });
+    else if (txt.includes('Index')) cycleSort();
+    else if (txt.includes('Edit') && rows[sel]) openBill(rows[sel], true);
+    else if (txt.includes('Print')) printFlow();
+    else if (txt.includes('Delete') && rows[sel]) remove(rows[sel]);
+    else if (txt.includes('CSV')) exportCsvNow();
+    else if (txt.includes('Exit')) w.close();
+  });
+
+  w.onKey = (_e, k) => {
+    const page = Math.max(1, Math.floor(rowsBox.clientHeight / 24) - 1);
+    const step: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page };
+    if (k in step && rows.length) { sel = Math.min(rows.length - 1, Math.max(0, sel + step[k])); draw(); return true; }
+    if (k === 'Home' || k === 'Ctrl+Home') { sel = 0; draw(); return true; }
+    if (k === 'End' || k === 'Ctrl+End') { sel = Math.max(0, rows.length - 1); draw(); return true; }
+    if (k === 'F2' || k === 'Tab') { toggleDetail(); return true; }
+    if (k === 'F3') { import('./sale.ts').then((m) => m.saleEntry('SALE')); return true; }
+    if (k === 'F4') { periodBox('SALE BOOK', from, to, false).then((p) => { if (p) { from = p.from; to = p.to; load(); } }); return true; }
+    if (k === 'F5') { cycleSort(); return true; }
+    if (k === 'F6' && rows[sel]) { toast(`${rows[sel].no} · ${rows[sel].mode} · Print: ${rows[sel].print_count ?? 0} · Mod: ${rows[sel].modify_count ?? 0}`); return true; }
+    if ((k === 'Insert' || k === 'F8') && rows[sel]) { openBill(rows[sel], true); return true; }
+    if (k === 'F10' || k === 'Ctrl+P') { printFlow(); return true; }
+    if (k === 'Alt+X') { exportCsvNow(); return true; }
+    if (k === 'Enter' && rows[sel]) { openBill(rows[sel], false); return true; }
+    if (k === 'Delete' && rows[sel]) { remove(rows[sel]); return true; }
+    if (k.length === 1 && !_e.ctrlKey && !_e.altKey && document.activeElement !== findIn) {
+      findIn.focus();
+      return false;
+    }
+    return false;
+  };
+
+  await load();
+}
+
 // ------------------------------------------------------------------ the screen
 export async function bookScreen(kind: Kind) {
   const title = kind === 'DAY' ? 'DAY BOOK' : 'SALE BOOK';
   const t = today();
-  const saleFilter = kind === 'SALE' ? await saleModifyBox(t, t) : null;
-  const per = kind === 'DAY' ? await periodBox(title, t, t, true) : null;
-  if (kind === 'SALE' && !saleFilter) return;
-  if (kind === 'DAY' && !per) return;
-  let from = kind === 'SALE' ? saleFilter!.from : per!.from;
-  let to = kind === 'SALE' ? saleFilter!.to : per!.to;
-  const ledger = kind === 'SALE' ? saleFilter!.ledger : per!.ledger;
-  const billNoFilter = kind === 'SALE' ? saleFilter!.billNo : '';
+  if (kind === 'SALE') {
+    const saleFilter = await saleModifyBox(t, t);
+    if (!saleFilter) return;
+    return saleBookScreen(saleFilter);
+  }
+  const per = await periodBox(title, t, t, true);
+  if (!per) return;
+  let from = per.from;
+  let to = per.to;
+  const ledger = per.ledger;
   const company = await api<any>('/company');
 
-  const w = openWin(kind === 'SALE' ? `SALE AS ON ${dmy(to)}` : title, 'full', '');
+  const w = openWin(title, 'full', '');
   w.el.classList.add('marg');
-  w.setFoot(kind === 'SALE'
-    ? '<span><b>Enter</b>-Open Bill</span><span><b>F2</b>-Dt</span><span><b>Tab</b>-Find</span><span><b>Del</b>-Delete</span><span><b>Alt+X</b>-Export CSV</span><span><b>F10/Ctrl+P</b>-Print</span><span><b>Esc</b>-Exit</span>'
-    : '<span><b>F2</b>-Dt</span><span><b>F4</b>-Nar</span><span><b>F7</b>-T-Format</span><span><b>Enter</b>-Bill / Voucher</span><span><b>Del</b>-Delete</span><span><b>Alt+X</b>-Export CSV</span><span><b>F10/Ctrl+P</b>-Print</span><span><b>Esc</b>-Exit</span>');
+  w.setFoot('<span><b>F2</b>-Dt</span><span><b>F4</b>-Nar</span><span><b>F7</b>-T-Format</span><span><b>Enter</b>-Bill / Voucher</span><span><b>Del</b>-Delete</span><span><b>Alt+X</b>-Export CSV</span><span><b>F10/Ctrl+P</b>-Print</span><span><b>Esc</b>-Exit</span>');
   const screen = h('div', { class: 'db-screen' });
   screen.innerHTML = `
     <div class="db-main">
@@ -470,14 +782,7 @@ export async function bookScreen(kind: Kind) {
   }
 
   async function load() {
-    let raw = kind === 'DAY'
-      ? await api<Row[]>(`/reports/day-book?from=${from}&to=${to}${ledger ? `&ledger=${ledger.id}` : ''}`)
-      : await api<Row[]>(`/reports/sale-book?from=${from}&to=${to}`);
-    if (kind === 'SALE') {
-      if (ledger) raw = raw.filter((r) => r.party.trim().toUpperCase() === ledger.name.trim().toUpperCase());
-      if (billNoFilter) raw = raw.filter((r) => r.no.toUpperCase().includes(billNoFilter));
-    }
-    rows = raw;
+    rows = await api<Row[]>(`/reports/day-book?from=${from}&to=${to}${ledger ? `&ledger=${ledger.id}` : ''}`);
     sel = Math.min(sel, Math.max(0, rows.length - 1));
     draw();
   }

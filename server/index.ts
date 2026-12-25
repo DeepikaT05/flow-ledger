@@ -1373,7 +1373,7 @@ function postBill(id: number) {
 }
 
 /** `after` runs inside the same transaction, once the bill is posted (restaurant bill conversion). */
-function saveBill(body: BillIn, id?: number, after?: (billId: number) => void) {
+function saveBill(body: BillIn & { created_by_name?: string }, id?: number, after?: (billId: number) => void) {
   if (!BILL_PREFIX[body.type]) throw new Error('Invalid bill type');
   body.date = isoDate(body.date);
   if (!body.party_id) throw new Error('Select party');
@@ -1449,14 +1449,14 @@ function saveBill(body: BillIn, id?: number, after?: (billId: number) => void) {
     let billId = id;
     if (billId) {
       db.prepare(`UPDATE bills SET type=?,no=?,date=?,party_id=?,mode=?,gross=?,discount=?,taxable=?,tax=?,old_metal=?,cd_pct=?,cd_amt=?,freight=?,other_charges=?,round_off=?,net=?,narration=?,
-        mr_id=?,sale_type=?,walkin_name=?,walkin_gstin=?,walkin_mobile=?,walkin_address=?,ref_no=?,ref_date=?,reason=?,against_bill_id=?,calc_type=?,store_id=?
+        mr_id=?,sale_type=?,walkin_name=?,walkin_gstin=?,walkin_mobile=?,walkin_address=?,ref_no=?,ref_date=?,reason=?,against_bill_id=?,calc_type=?,store_id=?,modify_count=COALESCE(modify_count,0)+1
         WHERE id=?`).run(...args, billId);
       db.prepare('DELETE FROM bill_items WHERE bill_id=?').run(billId);
       db.prepare('DELETE FROM bill_payments WHERE bill_id=?').run(billId);
     } else {
       billId = Number(db.prepare(`INSERT INTO bills (type,no,date,party_id,mode,gross,discount,taxable,tax,old_metal,cd_pct,cd_amt,freight,other_charges,round_off,net,narration,
-        mr_id,sale_type,walkin_name,walkin_gstin,walkin_mobile,walkin_address,ref_no,ref_date,reason,against_bill_id,calc_type,store_id)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...args).lastInsertRowid);
+        mr_id,sale_type,walkin_name,walkin_gstin,walkin_mobile,walkin_address,ref_no,ref_date,reason,against_bill_id,calc_type,store_id,created_by_name)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...args, String(body.created_by_name ?? '')).lastInsertRowid);
     }
     const insL = db.prepare(`INSERT INTO bill_items (bill_id,item_id,batch_id,batch,expiry,qty,free,rate,disc_pct,gst_rate,mrp,taxable,tax,amount,jw)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
@@ -1531,8 +1531,16 @@ function withAutoMr(req: Request) {
   const mrId = found?.id ?? Number(db.prepare('INSERT INTO salesmen (name,area) VALUES (?,?)').run(name, '').lastInsertRowid);
   return { ...b, mr_id: mrId };
 }
-app.post('/api/bills', h((req) => saveBill(withAutoMr(req))));
+app.post('/api/bills', h((req) => {
+  const b = withAutoMr(req);
+  b.created_by_name = b.created_by_name || String(authOf(req).name || '');
+  return saveBill(b);
+}));
 app.put('/api/bills/:id', h((req) => saveBill(withAutoMr(req), Number(req.params.id))));
+app.post('/api/bills/:id/print', h((req) => {
+  db.prepare('UPDATE bills SET print_count=COALESCE(print_count,0)+1 WHERE id=?').run(Number(req.params.id));
+  return { ok: true };
+}));
 app.delete('/api/bills/:id', h((req) => tx(() => {
   db.prepare("DELETE FROM ledger_entries WHERE source='BILL' AND source_id=?").run(req.params.id);
   db.prepare('DELETE FROM bills WHERE id=?').run(req.params.id);
@@ -2268,12 +2276,121 @@ app.get('/api/reports/day-book-tformat', h((req) => {
   const ledger = Number(req.query.ledger) || 0;
   return buildDayBookTFormat(from, to, ledger);
 }));
-// Sale book: only sales whose money has been received — cash / counter sales, sales paid
-// on the bill, and credit sales once receipts have settled them in full.
+// Sale Book: MARG "SALE AS ON" screen across all companies.
+// Supports Bill Type (ALL / CASH / CREDIT / COUNTER_SALE / SALE_CHALLAN / SALE_RETURN),
+// Bill No., Selected Ledger, and optional Min/Max Amount filters.
 app.get('/api/reports/sale-book', h((req) => {
-  const { from, to } = req.query as Record<string, string>;
-  return bookBills(from, to, "AND b.type IN ('SALE','COUNTER_SALE')", 0).filter((b: any) =>
-    b.mode === 'CASH' || b.vtype === 'COUNTER_SALE' || b.grp === 'Cash-in-hand' || b.received >= b.net - 0.005);
+  const { from, to, billType = 'ALL', billNo = '', minAmt = '', maxAmt = '' } = req.query as Record<string, string>;
+  const ledger = Number(req.query.ledger) || 0;
+  const bt = String(billType || 'ALL').toUpperCase();
+  const typeClause =
+    bt === 'COUNTER_SALE' ? "AND b.type='COUNTER_SALE'"
+      : bt === 'SALE_CHALLAN' ? "AND b.type='SALE_CHALLAN'"
+        : bt === 'SALE_RETURN' ? "AND b.type='SALE_RETURN'"
+          : "AND b.type IN ('SALE','COUNTER_SALE')";
+  const rows = db.prepare(`SELECT b.id, b.type, b.date, b.no, b.net, b.mode, b.narration,
+      b.walkin_name, b.walkin_mobile, b.walkin_address, b.created_at,
+      b.created_by_name, COALESCE(b.print_count,0) AS print_count, COALESCE(b.modify_count,0) AS modify_count,
+      b.party_id, l.name AS party, l.phone AS party_phone, l.address AS party_address, l.details AS party_details,
+      g.name AS grp,
+      COALESCE((SELECT SUM(amount) FROM bill_payments WHERE bill_id=b.id),0) AS bill_paid,
+      COALESCE((SELECT SUM(amount) FROM voucher_adjustments WHERE bill_id=b.id),0) AS vch_paid,
+      COALESCE((SELECT SUM(r.net) FROM bills r WHERE r.type='SALE_RETURN' AND r.against_bill_id=b.id),0) AS ret_amt
+    FROM bills b
+    JOIN ledgers l ON l.id=b.party_id
+    JOIN account_groups g ON g.id=l.group_id
+    WHERE b.date BETWEEN ? AND ? ${typeClause}
+      ${ledger ? 'AND b.party_id=?' : ''}
+    ORDER BY b.date, b.id`).all(from, to, ...(ledger ? [ledger] : [])) as any[];
+
+  const paysOf = db.prepare(`SELECT bp.amount, bp.remark, l.name AS ledger, g.name AS grp
+    FROM bill_payments bp JOIN ledgers l ON l.id=bp.ledger_id JOIN account_groups g ON g.id=l.group_id
+    WHERE bp.bill_id=? ORDER BY bp.id`);
+  const adjsOf = db.prepare(`SELECT va.amount, v.no, v.date, v.type
+    FROM voucher_adjustments va JOIN vouchers v ON v.id=va.voucher_id
+    WHERE va.bill_id=? ORDER BY v.date, v.id`);
+  const itemsOf = db.prepare(`SELECT i.name, bi.qty, bi.free
+    FROM bill_items bi JOIN items i ON i.id=bi.item_id
+    WHERE bi.bill_id=? ORDER BY bi.id`);
+
+  const qNo = String(billNo || '').trim().toUpperCase();
+  const minN = minAmt !== '' ? Number(minAmt) : null;
+  const maxN = maxAmt !== '' ? Number(maxAmt) : null;
+
+  const out = rows.map((b) => {
+    let det: Record<string, any> = {};
+    try { det = JSON.parse(String(b.party_details || '{}')); } catch { /* ignore */ }
+    const pays = paysOf.all(b.id) as { amount: number; remark: string; ledger: string; grp: string }[];
+    const adjs = adjsOf.all(b.id) as { amount: number; no: string; date: string; type: string }[];
+    const items = itemsOf.all(b.id) as { name: string; qty: number; free: number }[];
+    const net = r2(num(b.net));
+    const isCashMode = b.mode === 'CASH' || b.type === 'COUNTER_SALE' || b.grp === 'Cash-in-hand';
+    const paidFromRows = r2(pays.reduce((s, p) => s + num(p.amount), 0));
+    const cashPayAmt = r2(pays.filter((p) => p.grp === 'Cash-in-hand').reduce((s, p) => s + num(p.amount), 0));
+    const bankPayAmt = r2(pays.filter((p) => p.grp !== 'Cash-in-hand').reduce((s, p) => s + num(p.amount), 0));
+    const received = r2(num(b.bill_paid) + num(b.vch_paid) + num(b.ret_amt));
+    const effectiveCash = pays.length ? cashPayAmt : (isCashMode ? net : 0);
+    const effectiveCredit = r2(Math.max(0, net - paidFromRows - num(b.vch_paid) - num(b.ret_amt)));
+    const creditSplit = pays.length ? r2(bankPayAmt + effectiveCredit) : (isCashMode ? 0 : net);
+    const displayType = (isCashMode && creditSplit <= 0.005) ? 'CASH' : 'CREDIT';
+
+    const adjRows: { label: string; date: string; amount: number }[] = [];
+    if (pays.length) {
+      for (const p of pays) {
+        adjRows.push({ label: `${p.ledger.toUpperCase()} (${b.no})`, date: b.date, amount: r2(num(p.amount)) });
+      }
+    }
+    for (const a of adjs) {
+      adjRows.push({ label: `${a.type} ${a.no}`, date: a.date, amount: r2(num(a.amount)) });
+    }
+    if (!adjRows.length) {
+      adjRows.push({ label: `New ${b.no}`, date: b.date, amount: net });
+    }
+
+    return {
+      source: 'BILL' as const,
+      source_id: b.id,
+      vtype: b.type,
+      type: BOOK_TYPE[b.type] ?? b.type,
+      date: b.date,
+      no: b.no,
+      party_id: b.party_id,
+      party: b.party,
+      walkin_name: b.walkin_name || '',
+      walkin_mobile: b.walkin_mobile || '',
+      walkin_address: b.walkin_address || '',
+      party_phone: b.party_phone || '',
+      party_address: b.party_address || '',
+      dl_no: String(det.dl_no || det.dl || ''),
+      st_no: String(det.gstin || det.st_no || det.vat_no || ''),
+      remark: b.no,
+      narration: b.narration || '',
+      mode: displayType,
+      grp: b.grp,
+      net,
+      received,
+      cash_amt: effectiveCash,
+      credit_amt: creditSplit,
+      print_count: Number(b.print_count || 0),
+      modify_count: Number(b.modify_count || 0),
+      created_at: b.created_at || '',
+      created_by_name: b.created_by_name || '',
+      item_count: items.length,
+      items: items.map((x) => ({ name: String(x.name || '').toUpperCase(), qty: num(x.qty), free: num(x.free) })),
+      adjustments: adjRows,
+      debit: BILL_DEBIT.has(b.type) ? net : 0,
+      credit: BILL_DEBIT.has(b.type) ? 0 : net,
+    };
+  });
+
+  return out.filter((r) => {
+    if (qNo && !String(r.no || '').toUpperCase().includes(qNo)) return false;
+    if (bt === 'CASH' && r.mode !== 'CASH' && r.cash_amt <= 0.005) return false;
+    if (bt === 'CREDIT' && r.mode !== 'CREDIT' && r.credit_amt <= 0.005) return false;
+    if (minN !== null && !Number.isNaN(minN) && r.net < minN) return false;
+    if (maxN !== null && !Number.isNaN(maxN) && r.net > maxN) return false;
+    return true;
+  });
 }));
 // ---------------------------------------------------------------- SuperAdmin Ledger Approvals
 const APPROVAL_ORDER: Record<string, number> = {
