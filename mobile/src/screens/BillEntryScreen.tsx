@@ -59,6 +59,7 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
   });
   const [narration, setNarration] = useState('');
   const [lines, setLines] = useState<EditLine[]>([]);
+  const [oldMetal, setOldMetal] = useState(0);   // jewellery bills made on the ERP: old silver / gold, signed
   const [cdPct, setCdPct] = useState('');
   const [freight, setFreight] = useState('');
   const [other, setOther] = useState('');
@@ -102,6 +103,7 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
           });
           setParty(ls.find((l) => l.id === b.party_id) ?? null);
           setFreight(b.freight ? String(b.freight) : ''); setOther(b.other_charges ? String(b.other_charges) : '');
+          setOldMetal(Number(b.old_metal) || 0);
           if (b.cd_amt && b.taxable) setCdPct(String(r2((b.cd_amt / b.taxable) * 100)));
           if (b.payments?.length) {
             setPaySplits(b.payments.map((p) => ({
@@ -325,11 +327,11 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
       gross += c.gross; taxable += c.taxable; tax += c.tax; qty += Number(l.qty) || 0;
     }
     const cd = taxable && cdPct ? r2((taxable * (Number(cdPct) || 0)) / 100) : 0;
-    const sub = taxable - cd + tax + (Number(freight) || 0) + (Number(other) || 0);
+    const sub = taxable + oldMetal - cd + tax + (Number(freight) || 0) + (Number(other) || 0);
     const net = Math.round(sub);
     const round = r2(net - sub);
     return { gross: r2(gross), taxable: r2(taxable), tax: r2(tax), cd, net, round, qty: r2(qty) };
-  }, [lines, cdPct, freight, other]);
+  }, [lines, oldMetal, cdPct, freight, other]);
 
   // ---------------------------------------------------------------- save
   const save = async () => {
@@ -370,7 +372,7 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
         walkin.remark.trim() ? `Remark: ${walkin.remark.trim()}` : '',
         walkin.order_no.trim() ? `Order No: ${walkin.order_no.trim()}` : '',
       ].filter(Boolean).join(' | '),
-      cd_pct: Number(cdPct) || 0, freight: Number(freight) || 0, other_charges: Number(other) || 0,
+      old_metal: oldMetal, cd_pct: Number(cdPct) || 0, freight: Number(freight) || 0, other_charges: Number(other) || 0,
       lines: outLines,
     };
     setSaving(true);
@@ -647,6 +649,7 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
             {t.gross !== t.taxable ? <KV k="Item Discount" v={`− ${money(t.gross - t.taxable)}`} /> : null}
             <KV k="Taxable" v={money(t.taxable)} />
             <KV k="GST (CGST + SGST)" v={money(t.tax)} />
+            {oldMetal ? <KV k="Old Silver & Gold" v={`${oldMetal < 0 ? '−' : '+'} ${money(Math.abs(oldMetal))}`} /> : null}
             {t.cd ? <KV k="Cash Discount" v={`− ${money(t.cd)}`} /> : null}
             {Number(freight) ? <KV k="Freight" v={money(Number(freight))} /> : null}
             {Number(other) ? <KV k="Other Charges" v={money(Number(other))} /> : null}

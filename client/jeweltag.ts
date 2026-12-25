@@ -103,6 +103,16 @@ export function tagOfItem(it: any): JewelTag {
   return { code, name: it?.name || 'PRODUCT', gw, less, nw, mkg, metal };
 }
 
+/** Tag of one Ref. No. (a piece / lot in stock): its own number, weights and making, not the item master's. */
+export function tagOfRef(r: { ref: string; item_name: string; gross: number; net: number; jw: string | null }, it: any): JewelTag {
+  let j: Record<string, any> = {};
+  try { j = JSON.parse(r.jw || '{}'); } catch { /* no purchase detail */ }
+  const less = Math.round(Math.max(0, r.gross - r.net) * 1000) / 1000;
+  const own = tagOfItem(it);   // making / metal not given on the purchase: the item's
+  const mkg = j.sMaking == null ? own.mkg : `${(Number(j.sMaking) || 0).toFixed(2)} ${j.sMakingUnit || '%'}`;
+  return { code: r.ref, name: r.item_name, gw: r.gross, less, nw: r.net, mkg, metal: String(j.metal || own.metal) };
+}
+
 /** BARCODE PRINTING box (MARG: Print = no. of labels). The count starts at the item's stock
  *  and can be changed to any number. Resolves null on Esc. */
 export function askStickerCount(it: any): Promise<number | null> {

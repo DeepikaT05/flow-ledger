@@ -248,10 +248,10 @@ export function confirmBox(msg: string, def = true): Promise<boolean> {
   });
 }
 
-export function alertBox(msg: string): Promise<void> {
+export function alertBox(msg: string, title = 'FLOW LEDGER'): Promise<void> {
   return new Promise((resolve) => {
-    const w = openWin('FLOW LEDGER', 'small', '<span><b>Enter / Esc</b> - OK</span>');
-    w.body.innerHTML = `<div style="font-size:16px;padding:14px;text-align:center">${esc(msg)}</div>`;
+    const w = openWin(title, 'small', '<span><b>Enter / Esc</b> - OK</span>');
+    w.body.innerHTML = `<div style="font-size:16px;padding:14px;text-align:center;white-space:pre-line">${esc(msg)}</div>`;
     w.onKey = (_e, k) => { if (k === 'Enter' || k === 'Escape') { w.close(); resolve(); return true; } return false; };
   });
 }

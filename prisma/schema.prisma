@@ -216,6 +216,7 @@ model Bill {
   discount      Float          @default(0)
   taxable       Float          @default(0)
   tax           Float          @default(0)
+  oldMetal      Float          @default(0) @map("old_metal") // JEWELLERY: old silver / gold, signed
   cdPct         Float          @default(0) @map("cd_pct")
   cdAmt         Float          @default(0) @map("cd_amt")
   freight       Float          @default(0)

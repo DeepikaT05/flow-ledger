@@ -1,9 +1,9 @@
 import { api, esc, h, toast } from './ui.ts';
 import { margWin, margBar } from './margui.ts';
-import { printJewelTagWeb, printMultipleJewelTags, tagOfItem, jewelTagSvg, barcode128Svg, JewelTag } from './jeweltag.ts';
+import { printJewelTagWeb, printMultipleJewelTags, tagOfItem, tagOfRef, jewelTagSvg, barcode128Svg, JewelTag } from './jeweltag.ts';
 import { printAgroStickerWeb, printMultipleAgroStickersWeb, agroStickerSingleSvg, agroTagOfItem, AgroSticker } from './agrotag.ts';
 import { itemForm, type Item } from './masters.ts';
-import { isJewellery } from './jewellery.ts';
+import { isJewellery, pickSaleRef, type JwRef } from './jewellery.ts';
 import { downloadCsv } from './export.ts';
 
 export async function qrManagerScreen(jewelOnly = false) {
@@ -17,7 +17,7 @@ export async function qrManagerScreen(jewelOnly = false) {
 
   const title = isJewel ? 'SAVED QR MASTER (ALL JEWELLERY TAGS)' : 'SAVED BARCODE & QR MASTER (PRODUCT STICKERS)';
   const w = margWin(title);
-  w.setFoot('<span><b>Enter/Space</b>-Preview</span><span><b>Alt+P</b>-Print Tag/Sticker</span><span><b>Alt+X</b>-Export CSV</span><span><b>F2</b>-New Item</span><span><b>F3</b>-Edit Item</span><span><b>Esc</b>-Exit</span>');
+  w.setFoot(`<span>${isJewel ? '<b>Enter/F4</b>-Select Ref. No.' : '<b>Enter/Space</b>-Preview'}</span><span><b>Alt+P</b>-Print Tag/Sticker</span><span><b>Alt+X</b>-Export CSV</span><span><b>F2</b>-New Item</span><span><b>F3</b>-Edit Item</span><span><b>Esc</b>-Exit</span>`);
 
   const container = h('div', { class: 'qr-mgr-wrap', style: 'display:flex; flex-direction:column; height:100%; background:#f1f5f9;' });
   const topBar = h('div', { style: 'padding:8px 16px; background:#fff; border-bottom:1px solid #cbd5e1; display:flex; align-items:center; gap:12px; flex-wrap:wrap;' });
@@ -62,6 +62,30 @@ export async function qrManagerScreen(jewelOnly = false) {
   let filterJewel = isJewel && jewelOnly;
   let searchQ = '';
   let selIdx = 0;
+  /** Jewellery: the Ref. No. chosen for an item (item id → Ref.); its tag is previewed, printed and exported. */
+  const chosen = new Map<number, JwRef>();
+  let picking = false;
+
+  /** SELECT REF. NO.: lists the item's Refs in stock. false = Esc; an item without Refs keeps its own code. */
+  async function chooseRef(it: Item, quiet = false): Promise<boolean> {
+    if (picking) return false;
+    picking = true;
+    try {
+      const r = await pickSaleRef(it, 'Back');
+      if (r === undefined) { chosen.delete(it.id); if (!quiet) toast(`${it.name}: no Ref. No. in stock`, true); }
+      if (r === null) return false;
+      if (r) chosen.set(it.id, r);
+      renderList();
+      return true;
+    } catch (e) { toast((e as Error).message, true); return false; } finally { picking = false; }
+  }
+
+  /** Print the item's tag; when no Ref. No. is chosen yet, ask which one first. */
+  async function printTag(it: Item, mode?: 'dual' | 'sticker') {
+    if (!chosen.has(it.id) && !(await chooseRef(it, true))) return;
+    const r = chosen.get(it.id);
+    printJewelTagWeb(r ? tagOfRef(r, it) : tagOfItem(it), mode);
+  }
 
   async function loadData() {
     items = await api<Item[]>('/items').catch(() => []);
@@ -71,7 +95,7 @@ export async function qrManagerScreen(jewelOnly = false) {
   function getVisible(): { item: Item; tag: JewelTag; agro: AgroSticker }[] {
     return items.map((it) => ({
       item: it,
-      tag: tagOfItem(it),
+      tag: chosen.has(it.id) ? tagOfRef(chosen.get(it.id)!, it) : tagOfItem(it),
       agro: agroTagOfItem(it, co),
     })).filter(({ item: it, tag: t, agro: a }) => {
       if (isJewel && filterJewel) {
@@ -110,7 +134,7 @@ export async function qrManagerScreen(jewelOnly = false) {
             <tr style="background:#1e293b; color:#fff; position:sticky; top:0; z-index:2;">
               <th style="padding:8px 10px; width:70px;">Print</th>
               <th style="padding:8px 10px; width:45px;">QR</th>
-              <th style="padding:8px 10px; width:110px;">Tag / Code</th>
+              <th style="padding:8px 10px; width:190px;">Tag / Ref. No.</th>
               <th style="padding:8px 10px;">Product Name</th>
               <th style="padding:8px 10px; width:75px; text-align:right;">GW</th>
               <th style="padding:8px 10px; width:75px; text-align:right;">LESS</th>
@@ -137,7 +161,12 @@ export async function qrManagerScreen(jewelOnly = false) {
             <td style="padding:4px 10px;">
               <div style="width:26px; height:26px;">${svgThumb}</div>
             </td>
-            <td style="padding:6px 10px; font-family:monospace; font-weight:800; color:#0f172a;">${esc(t.code)}</td>
+            <td style="padding:6px 10px; font-family:monospace; font-weight:800; color:#0f172a;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <span style="min-width:76px;">${esc(t.code)}</span>
+                <button type="button" class="row-ref-btn" title="Select Ref. No. (Enter / F4)" style="background:${chosen.has(it.id) ? '#dcfce7' : '#fff'}; color:#0f172a; font-size:11px; font-weight:700; padding:2px 8px; border:1px solid #64748b; border-radius:3px; cursor:pointer; white-space:nowrap;">Ref. ▾</button>
+              </div>
+            </td>
             <td style="padding:6px 10px; font-weight:700; color:#1e293b;">${esc(t.name.toUpperCase())}</td>
             <td style="padding:6px 10px; font-family:monospace; text-align:right;">${t.gw.toFixed(3)}</td>
             <td style="padding:6px 10px; font-family:monospace; text-align:right;">${t.less.toFixed(3)}</td>
@@ -198,12 +227,14 @@ export async function qrManagerScreen(jewelOnly = false) {
         selIdx = i;
         if (target.classList.contains('row-print-btn')) {
           if (isJewel) {
-            printJewelTagWeb(list[i].tag);
+            renderList();
+            printTag(list[i].item);
           } else {
             printAgroStickerWeb(list[i].agro, '2up');
           }
         } else {
           renderList();
+          if (target.classList.contains('row-ref-btn')) chooseRef(list[i].item);
         }
       });
     });
@@ -223,6 +254,9 @@ export async function qrManagerScreen(jewelOnly = false) {
       const bSvg = barcode128Svg(t.code, 26, 1.15);
 
       previewBox.innerHTML = `
+        <button type="button" class="btn-prev-ref" style="width:100%; background:${chosen.has(it.id) ? '#dcfce7' : '#fef9c3'}; color:#0f172a; font-weight:800; font-size:12px; padding:8px; border:1px solid #64748b; border-radius:4px; cursor:pointer; margin-bottom:10px;">
+          ${chosen.has(it.id) ? `Ref. No. : ${esc(t.code)} ▾ (F4 - Change)` : 'Select Ref. No. ▾ (Enter / F4)'}
+        </button>
         <div style="width:100%; background:#fff; border:1.5px solid #0f172a; border-radius:6px; padding:8px 10px; box-sizing:border-box; text-align:center; box-shadow:0 1px 3px rgba(0,0,0,0.1); margin-bottom:10px;">
           <div style="font-size:9px; font-weight:800; color:#475569; text-transform:uppercase; margin-bottom:2px;">📦 PHYSICAL STICKER (1D)</div>
           <div style="font-family:monospace; font-size:15px; font-weight:900; color:#000; letter-spacing:1px;">${esc(t.code)}</div>
@@ -262,11 +296,12 @@ export async function qrManagerScreen(jewelOnly = false) {
       `;
 
       (previewBox.querySelector('.btn-prev-print-dual') as HTMLButtonElement | null)?.addEventListener('click', () => {
-        printJewelTagWeb(t, 'dual');
+        printTag(it, 'dual');
       });
       (previewBox.querySelector('.btn-prev-print-sticker') as HTMLButtonElement | null)?.addEventListener('click', () => {
-        printJewelTagWeb(t, 'sticker');
+        printTag(it, 'sticker');
       });
+      previewBox.querySelector('.btn-prev-ref')?.addEventListener('click', () => chooseRef(it));
     } else {
       // Agrotech preview
       const svgAgro = agroStickerSingleSvg(a, 0, 0);
@@ -408,11 +443,15 @@ export async function qrManagerScreen(jewelOnly = false) {
     if (k === 'Alt+P' || k === 'Alt+p') {
       if (list[selIdx]) {
         if (isJewel) {
-          printJewelTagWeb(list[selIdx].tag);
+          printTag(list[selIdx].item);
         } else {
           printAgroStickerWeb(list[selIdx].agro, '2up');
         }
       }
+      return true;
+    }
+    if (isJewel && (k === 'Enter' || k === 'F4')) {
+      if (list[selIdx]) chooseRef(list[selIdx].item);
       return true;
     }
     if (k === 'F2') {

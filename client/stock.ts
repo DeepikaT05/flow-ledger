@@ -239,16 +239,20 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
   let companyFilter = (options.company || 'ALL').toUpperCase();
   const isFiltered = !!options.title || options.inStockOnly || stockStatus !== 'all' || (companyFilter !== 'ALL' && !!companyFilter);
   const winTitle = options.title || (isFiltered ? 'FILTERED STOCK' : 'CLOSING STOCK');
-  let isJewel = false;
+  // JEWELLERY: stock is counted in pieces (a bill line's SET), with the gross weight in hand beside it.
+  const jewel = isJewellery((await api<{ business_type?: string }>('/company').catch(() => null))?.business_type);
+  type Wt = { gross: number; net: number; stone: number };
+  const NO_WT: Wt = { gross: 0, net: 0, stone: 0 };
+  let weights = new Map<number, Wt>();
 
   const w = openWin(winTitle, 'full', '');
   w.el.classList.add('marg');
   w.setFoot('<span><b>Tab/F5</b>-Search</span><span><b>F2</b>-New</span><span><b>F3</b>-Edit</span><span><b>F4</b>-Options</span><span><b>Enter</b>-Register</span><span><b>F6</b>-Total</span>' +
     '<span><b>F9</b>-Store</span><span><b>F10</b>-Filter</span><span><b>*</b>-Shortage</span><span><b>Alt+X</b>-Excel</span>');
-  const screen = h('div', { class: 'cs-screen' });
+  const screen = h('div', { class: jewel ? 'cs-screen jw' : 'cs-screen' });
   screen.innerHTML = `
     <div class="cs-main">
-      <div class="cs-cols"><span>DESCRIPTION</span><span>PACKING</span><span class="n">M.R.P.</span><span class="n">STOCK</span><span>UNIT</span></div>
+      <div class="cs-cols"><span>DESCRIPTION</span><span>PACKING</span><span class="n">M.R.P.</span><span class="n">STOCK</span><span>UNIT</span>${jewel ? '<span class="n">GROSS WT(GM)</span>' : ''}</div>
       <div class="cs-rows"></div>
       <div class="cs-find" style="display:flex;align-items:center;gap:6px;padding:4px 16px;background:#e9edf4;border-top:2px solid #333;font-size:16px;">
         <span style="color:var(--marg-lbl,#000080);font-weight:bold;">Find ? &gt;&gt;</span>
@@ -280,6 +284,13 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
   const inStores = (it: Item) => stores.includes(it.store_name || 'MAIN STORE');
   /** Stock in the chosen stores. */
   const stockOf = (it: Item) => (inStores(it) ? it.stock : 0);
+  const weightOf = (it: Item) => (inStores(it) ? weights.get(it.id)?.gross ?? 0 : 0);
+  const wt3 = (n: number) => (Math.abs(n) < 0.0005 ? '-' : n.toFixed(3));
+  /** A jewellery item saved with a weight unit (GRM …) still has its stock in pieces. */
+  const unitOf = (it: Item) => {
+    const u = (it.unit ?? '').trim();
+    return jewel && (!u || /^(GRMS?|GMS?|GRAMS?|G|KGS?)\.?$/i.test(u)) ? 'PCS' : u;
+  };
   const setTitle = () => {
     let statusLabel = '';
     if (inStock || stockStatus === 'available') statusLabel = ' : [Available Stock Only]';
@@ -292,11 +303,10 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
   };
 
   async function load() {
-    try {
-      const co = await api<any>('/company');
-      isJewel = isJewellery(co.business_type);
-    } catch { }
-    all = await api<Item[]>('/items');
+    const [items, stock] = await Promise.all([api<Item[]>('/items'),
+      jewel ? api<(Wt & { item_id: number })[]>('/items/jewel-stock') : Promise.resolve([])]);
+    all = items;
+    weights = new Map(stock.map((s) => [s.item_id, s]));
     applyFilter();
   }
   function applyFilter() {
@@ -338,7 +348,7 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
       <span style="display:flex;align-items:center;gap:6px;overflow:hidden;text-overflow:ellipsis;">
         <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(it.name.toUpperCase())}</span>
       </span>
-      <span>${esc((it.pack ?? '').toUpperCase())}</span><span class="n">${f2(it.mrp)}</span><span class="n">${qty(stockOf(it))}</span><span>${esc(it.unit ?? '')}</span></div>`).join('')
+      <span>${esc((it.pack ?? '').toUpperCase())}</span><span class="n">${f2(it.mrp)}</span><span class="n">${qty(stockOf(it))}</span><span>${esc(unitOf(it))}</span>${jewel ? `<span class="n">${wt3(weightOf(it))}</span>` : ''}</div>`).join('')
       || '<div class="empty">No items</div>';
     rowsBox.querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
 
@@ -363,9 +373,23 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     if (!it) { side.innerHTML = ''; return; }
     setTimeout(() => {
       if (seq !== batchSeq) return;
-      api<any[]>(`/items/${it.id}/batches`).then((bs) => {
+      Promise.all([api<any[]>(`/items/${it.id}/batches`),
+        jewel ? api<(Wt & { ref: string })[]>(`/items/${it.id}/jewel-refs`) : Promise.resolve([])]).then(([bs, refs]) => {
         if (seq !== batchSeq) return;
+        // Weight of each tag; what is left of the item's weight is the opening lot's, when there is just one such batch.
+        const refWt = new Map(refs.map((r) => [r.ref, r as Wt]));
+        const keyOf = (b: any) => String(b.batch ?? '').trim().toUpperCase();
+        const untagged = bs.filter((b) => !refWt.has(keyOf(b)) && (b.stock ?? 0) > 0);
+        const whole = weights.get(it.id) ?? NO_WT;
+        const rest = (k: keyof Wt) => whole[k] - refs.reduce((s, r) => s + r[k], 0);
+        const batchWt = (b: any): Wt => refWt.get(keyOf(b))
+          ?? (untagged.length === 1 && untagged[0] === b ? { gross: rest('gross'), net: rest('net'), stone: rest('stone') } : NO_WT);
         const filteredBs = (inStock || stockStatus === 'available') ? bs.filter((b) => (b.stock ?? 0) > 0) : bs;
+        if (jewel && filteredBs.length) {
+          side.innerHTML = `<div class="g h"><span>BATCH</span><span class="n">PCS</span><span class="n">GROSS WT</span><span class="n">NET WT</span><span class="n">STONE WT</span></div>
+            ${filteredBs.map((b) => { const x = batchWt(b); return `<div class="g"><span>${esc(b.batch || '-')}</span><span class="n">${qty(b.stock)}</span><span class="n">${wt3(x.gross)}</span><span class="n">${wt3(x.net)}</span><span class="n">${wt3(x.stone)}</span></div>`; }).join('')}`;
+          return;
+        }
         side.innerHTML = filteredBs.length ? `<div class="g h"><span>BATCH</span><span>STOCK</span><span>MRP</span><span>EXP.</span></div>
           ${filteredBs.map((b) => `<div class="g"><span>${esc(b.batch || '-')}</span><span>${qty(b.stock)}</span><span>${f2(b.mrp)}</span><span>${b.expiry ? `${b.expiry.slice(5, 7)}/${b.expiry.slice(2, 4)}` : ''}</span></div>`).join('')}` : '<div style="padding:10px;color:var(--marg-dim,#888);font-size:12px;">No active batches</div>';
       }).catch(() => { });
@@ -378,12 +402,12 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     const value = inS.reduce((s, it) => s + stockOf(it) * (it.purchase_rate ?? 0), 0);
     const p = margPop('CALCULATE TOTAL', '<span><b>Esc</b>-Close</span>', '420px');
     p.body.append(h('div', { class: 'cs-total' }, `<div><span>Items listed</span><b>${view.length}</b></div><div><span>Items in stock</span><b>${inS.length}</b></div>
-      <div><span>Total quantity</span><b>${qty(q)}</b></div><div><span>Stock value (cost)</span><b>${seeCost() ? money(value) : '****'}</b></div>
+      <div><span>${jewel ? 'Total pieces' : 'Total quantity'}</span><b>${qty(q)}</b></div>${jewel ? `<div><span>Total gross weight</span><b>${wt3(inS.reduce((s, it) => s + weightOf(it), 0))} GM</b></div>` : ''}<div><span>Stock value (cost)</span><b>${seeCost() ? money(value) : '****'}</b></div>
       <div><span>Stock value (MRP)</span><b>${money(inS.reduce((s, it) => s + stockOf(it) * (it.mrp ?? 0), 0))}</b></div>`));
   }
 
   function exportExcel() {
-    const headers = ['Description', 'Packing', 'Unit', 'M.R.P.', 'Stock', 'Sale Rate', 'Purchase Rate', 'Cost Value', 'MRP Value', 'Company', 'HSN Code', 'Expiry'];
+    const headers = ['Description', 'Packing', 'Unit', 'M.R.P.', 'Stock', ...(jewel ? ['Gross Wt (GM)'] : []), 'Sale Rate', 'Purchase Rate', 'Cost Value', 'MRP Value', 'Company', 'HSN Code', 'Expiry'];
     const rows = view.map((it) => {
       const q = stockOf(it);
       const pr = it.purchase_rate ?? 0;
@@ -391,9 +415,10 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
       return [
         it.name,
         it.pack ?? '',
-        it.unit ?? '',
+        unitOf(it),
         f2(mrp),
         qty(q),
+        ...(jewel ? [weightOf(it).toFixed(3)] : []),
         f2(it.sale_rate),
         seeCost() ? f2(pr) : '****',
         seeCost() ? f2(q * pr) : '****',
@@ -412,6 +437,7 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
       '',
       '',
       qty(totQty),
+      ...(jewel ? [view.reduce((s, it) => s + weightOf(it), 0).toFixed(3)] : []),
       '',
       '',
       seeCost() ? f2(totCost) : '****',
@@ -429,9 +455,9 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     try { const co = await api<any>('/company'); coName = co.name; } catch { }
     const statusTag = inStock || stockStatus === 'available' ? ' [Available Stock Only]' : '';
     const html = `<h2>${esc(coName)}</h2><h3 style="text-align:center">${esc(stores.join(', '))} : ${esc(winTitle)} : ${dmy(today())}${statusTag}</h3>
-      <table class="grid"><tr><th>Description</th><th>Packing</th><th class="n">M.R.P.</th><th class="n">Stock</th><th>Unit</th></tr>
-      ${view.map((it) => `<tr><td>${esc(it.name)}</td><td>${esc(it.pack ?? '')}</td><td class="n">${f2(it.mrp)}</td><td class="n">${qty(stockOf(it))}</td><td>${esc(it.unit ?? '')}</td></tr>`).join('')}
-      <tr class="total"><td colspan="3"><b>Total (${view.length} items)</b></td><td class="n"><b>${qty(view.reduce((s, it) => s + stockOf(it), 0))}</b></td><td></td></tr></table>`;
+      <table class="grid"><tr><th>Description</th><th>Packing</th><th class="n">M.R.P.</th><th class="n">Stock</th><th>Unit</th>${jewel ? '<th class="n">Gross Wt (GM)</th>' : ''}</tr>
+      ${view.map((it) => `<tr><td>${esc(it.name)}</td><td>${esc(it.pack ?? '')}</td><td class="n">${f2(it.mrp)}</td><td class="n">${qty(stockOf(it))}</td><td>${esc(unitOf(it))}</td>${jewel ? `<td class="n">${wt3(weightOf(it))}</td>` : ''}</tr>`).join('')}
+      <tr class="total"><td colspan="3"><b>Total (${view.length} items)</b></td><td class="n"><b>${qty(view.reduce((s, it) => s + stockOf(it), 0))}</b></td><td></td>${jewel ? `<td class="n"><b>${wt3(view.reduce((s, it) => s + weightOf(it), 0))}</b></td>` : ''}</tr></table>`;
     import('./billing.ts').then((m) => m.printHtml(html, 1));
   }
 

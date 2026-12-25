@@ -147,6 +147,7 @@ export function invoiceHtml(b: Bill, company: any, party: Partial<Ledger>) {
       <tr><td>Taxable</td><td class="r">${amt(b.taxable)}</td></tr>
       <tr><td>CGST</td><td class="r">${amt(b.tax / 2)}</td></tr>
       <tr><td>SGST</td><td class="r">${amt(b.tax / 2)}</td></tr>
+      ${b.old_metal ? `<tr><td>Old Silver &amp; Gold</td><td class="r">${b.old_metal < 0 ? '-' : '+'}${amt(Math.abs(b.old_metal))}</td></tr>` : ''}
       ${b.cd_amt ? `<tr><td>Cash Disc.</td><td class="r">-${amt(b.cd_amt)}</td></tr>` : ''}
       ${b.freight ? `<tr><td>Freight</td><td class="r">${amt(b.freight)}</td></tr>` : ''}
       ${b.other_charges ? `<tr><td>Other</td><td class="r">${amt(b.other_charges)}</td></tr>` : ''}

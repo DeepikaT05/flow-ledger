@@ -701,6 +701,16 @@ body.boot #bootfoot { display: flex; justify-content: space-between; align-items
 .cs-screen > .marg-bar, .ir-screen > .marg-bar { grid-column: 1 / -1; font-size: 18px; padding: 5px 12px; font-weight: bold; }
 .cs-main, .ir-main { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid #555; }
 .cs-cols, .cs-rows .r { display: grid; grid-template-columns: minmax(0, 1fr) 180px 140px 130px 90px; gap: 12px; padding: 0 24px; }
+.cs-screen.jw .cs-cols, .cs-screen.jw .cs-rows .r { grid-template-columns: minmax(0, 1fr) 110px 110px 90px 60px 160px; }
+.cs-screen.jw { grid-template-columns: 1fr 430px; }
+.cs-screen.jw .cs-side .g { grid-template-columns: 1.2fr .5fr 1fr 1fr 1fr; gap: 6px; }
+.cs-screen.jw .cs-side .n { text-align: right; }
+/* Narrow screens: the item name keeps its room; PACKING and M.R.P. (also in the panel below) go. */
+@media (max-width: 1400px) {
+  .cs-screen.jw .cs-cols, .cs-screen.jw .cs-rows .r { grid-template-columns: minmax(0, 1fr) 80px 50px 155px; }
+  .cs-screen.jw .cs-cols span:nth-child(2), .cs-screen.jw .cs-rows .r > span:nth-child(2),
+  .cs-screen.jw .cs-cols span:nth-child(3), .cs-screen.jw .cs-rows .r > span:nth-child(3) { display: none; }
+}
 .cs-cols { font-size: 20px; font-weight: bold; color: #111; padding-top: 7px; padding-bottom: 7px; border-bottom: 2px solid #333; }
 .cs-rows { flex: 1; overflow: auto; font-size: 21px; font-weight: bold; padding-top: 6px; }
 .cs-rows .r { white-space: nowrap; font-weight: bold; line-height: 1.38; padding-top: 2px; padding-bottom: 2px; }
@@ -1870,6 +1880,7 @@ table.marg-grid tr.sel td input::placeholder { color: rgba(255, 255, 255, .78); 
 .sundry-table td.lbl { width: 55%; color: #333; }
 .sundry-table td.val { width: 45%; text-align: right; font-weight: bold; }
 .sundry-inp { width: 110px; font-size: 16px; font-weight: bold; font-family: "Courier New", monospace; text-align: right; padding: 2px 6px; border: 1px solid #1c4f9c; background: #fff; color: #1f6fb0; }
+.sundry-sign { font: bold 12px Tahoma, sans-serif; padding: 2px; border: 1px solid #888; background: #fff; margin-left: 4px; }
 .btn-sundry-auto { font: bold 11px Tahoma, sans-serif; padding: 2px 6px; background: #e0e0e0; border: 1px solid #888; cursor: pointer; border-radius: 2px; margin-left: 4px; }
 .btn-sundry-auto:hover { background: #d0d0d0; }
 .sundry-net-tr { background: #eef3fa; border-top: 2px solid #1c4f9c; border-bottom: 2px solid #1c4f9c; font-size: 16px; }

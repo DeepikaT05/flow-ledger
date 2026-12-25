@@ -678,8 +678,8 @@ app.get('/api/items', h((req) => {
 // JEWELLERY: stock by weight — SET / DIAMOND_WT / STONE_WT / GROSS_WT / PURE_WT per item (in − out, from the lines' DESCRIPTION).
 app.get('/api/items/jewel-stock', h(() => {
   const sum = (types: string) => `SELECT bi.item_id, SUM(bi.qty) AS sets,
-      SUM(COALESCE(json_extract(bi.jw,'$.diamondWt'),0)) AS dmnd, SUM(COALESCE(json_extract(bi.jw,'$.stoneWt'),0)) AS stone,
-      SUM(COALESCE(json_extract(bi.jw,'$.gross'),0)) AS gross, SUM(COALESCE(json_extract(bi.jw,'$.pure'),0)) AS pure
+      SUM(COALESCE(json_extract(bi.jw,'$.diamondWt'),0)) AS dmnd, SUM(COALESCE(json_extract(bi.jw,'$.stoneWt'),json_extract(bi.jw,'$.stone'),0)) AS stone,
+      SUM(COALESCE(json_extract(bi.jw,'$.gross'),0)) AS gross, SUM(COALESCE(json_extract(bi.jw,'$.net'),0)) AS net, SUM(COALESCE(json_extract(bi.jw,'$.pure'),0)) AS pure
     FROM bill_items bi JOIN bills b ON b.id=bi.bill_id WHERE bi.jw IS NOT NULL AND b.type IN (${types}) GROUP BY bi.item_id`;
   const map = new Map<number, Record<string, number>>();
 
@@ -695,16 +695,16 @@ app.get('/api/items/jewel-stock', h(() => {
     const dmnd = Number(d.jw_diamond_wt ?? 0);
     const sets = Number(it.opening_stock) || (gw > 0 ? 1 : 0);
     if (gw > 0 || sets > 0 || dmnd > 0 || stone > 0) {
-      map.set(it.id, { item_id: it.id, sets, dmnd: r3(dmnd), stone: r3(stone), gross: r3(gw), pure: r3(pure) });
+      map.set(it.id, { item_id: it.id, sets, dmnd: r3(dmnd), stone: r3(stone), gross: r3(gw), net: r3(nw || Math.max(0, gw - stone)), pure: r3(pure) });
     }
   }
 
   // 2. Add bills in/out with 3-decimal precision (r3)
   const add = (rows: Record<string, number>[], sign: number) => {
     for (const r of rows) {
-      const m = map.get(r.item_id) ?? { item_id: r.item_id, sets: 0, dmnd: 0, stone: 0, gross: 0, pure: 0 };
+      const m = map.get(r.item_id) ?? { item_id: r.item_id, sets: 0, dmnd: 0, stone: 0, gross: 0, net: 0, pure: 0 };
       m.sets = r2(m.sets + sign * num(r.sets));
-      for (const k of ['dmnd', 'stone', 'gross', 'pure']) m[k] = r3(m[k] + sign * num(r[k]));
+      for (const k of ['dmnd', 'stone', 'gross', 'net', 'pure']) m[k] = r3(m[k] + sign * num(r[k]));
       map.set(r.item_id, m);
     }
   };
@@ -719,6 +719,7 @@ const JW_REF_SQL = `SELECT bi.item_id, i.name AS item_name, UPPER(TRIM(bi.batch)
     SUM(CASE WHEN b.type IN (${IN_TYPES}) THEN 1 WHEN b.type IN (${OUT_TYPES}) THEN -1 ELSE 0 END * bi.qty) AS sets,
     SUM(CASE WHEN b.type IN (${IN_TYPES}) THEN 1 WHEN b.type IN (${OUT_TYPES}) THEN -1 ELSE 0 END * COALESCE(json_extract(bi.jw,'$.gross'),0)) AS gross,
     SUM(CASE WHEN b.type IN (${IN_TYPES}) THEN 1 WHEN b.type IN (${OUT_TYPES}) THEN -1 ELSE 0 END * COALESCE(json_extract(bi.jw,'$.net'),0)) AS net,
+    SUM(CASE WHEN b.type IN (${IN_TYPES}) THEN 1 WHEN b.type IN (${OUT_TYPES}) THEN -1 ELSE 0 END * COALESCE(json_extract(bi.jw,'$.stoneWt'),json_extract(bi.jw,'$.stone'),0)) AS stone,
     SUM(CASE WHEN b.type IN (${IN_TYPES}) THEN 1 WHEN b.type IN (${OUT_TYPES}) THEN -1 ELSE 0 END * COALESCE(json_extract(bi.jw,'$.pure'),0)) AS pure,
     (SELECT x.jw FROM bill_items x JOIN bills xb ON xb.id=x.bill_id WHERE x.item_id=bi.item_id AND UPPER(TRIM(x.batch))=UPPER(TRIM(bi.batch))
        AND xb.type IN (${IN_TYPES}) AND x.jw IS NOT NULL ORDER BY xb.date DESC, x.id DESC LIMIT 1) AS jw,
@@ -731,7 +732,7 @@ const JW_REF_SQL = `SELECT bi.item_id, i.name AS item_name, UPPER(TRIM(bi.batch)
   FROM bill_items bi JOIN bills b ON b.id=bi.bill_id JOIN items i ON i.id=bi.item_id
   WHERE bi.jw IS NOT NULL AND COALESCE(bi.batch,'')<>''`;
 const jwRefRows = (where: string, ...args: SQLInputValue[]) => (db.prepare(`${JW_REF_SQL} ${where} GROUP BY bi.item_id, UPPER(TRIM(bi.batch)) ORDER BY UPPER(TRIM(bi.batch)) DESC`).all(...args) as Row[])
-  .map((r) => ({ ...r, sets: r2(num(r.sets)), gross: r3(num(r.gross)), net: r3(num(r.net)), pure: r3(num(r.pure)) }))
+  .map((r) => ({ ...r, sets: r2(num(r.sets)), gross: r3(num(r.gross)), net: r3(num(r.net)), stone: r3(num(r.stone)), pure: r3(num(r.pure)) }))
   .filter((r) => r.gross > 0.0005 || r.sets > 0);
 /** AVAILABLE STOCKS of an item: its Refs still in stock. */
 app.get('/api/items/:id/jewel-refs', h((req) => jwRefRows('AND bi.item_id=?', Number(req.params.id))));
@@ -1222,6 +1223,8 @@ interface BillIn {
   mr_id?: number; sale_type?: string; walkin_name?: string; walkin_gstin?: string; walkin_mobile?: string; walkin_address?: string;
   payments?: PaymentIn[];
   cd_pct?: number; cd_amt?: number; freight?: number; other_charges?: number; round_off?: number;
+  /** JEWELLERY: old silver / gold, signed (− less, + add). Left out by older apps: an edited bill then keeps its own. */
+  old_metal?: number;
 }
 
 function computeBill(b: BillIn) {
@@ -1249,17 +1252,18 @@ function computeBill(b: BillIn) {
   }
   const freight = num(b.freight);
   const other_charges = num(b.other_charges);
-  const subtotal = r2(taxable + tax - cd_amt + freight + other_charges);
+  const old_metal = r2(num(b.old_metal));
+  const subtotal = r2(taxable + tax + old_metal - cd_amt + freight + other_charges);
   const round_off = b.round_off != null && b.round_off !== undefined ? r2(num(b.round_off)) : r2(Math.round(subtotal) - subtotal);
   const net = r2(subtotal + round_off);
-  return { lines, gross, discount: r2(gross - taxable), taxable, tax, cd_pct, cd_amt, freight, other_charges, round_off, net };
+  return { lines, gross, discount: r2(gross - taxable), taxable, tax, old_metal, cd_pct, cd_amt, freight, other_charges, round_off, net };
 }
 
 function postBill(id: number) {
   const b = db.prepare('SELECT * FROM bills WHERE id=?').get(id) as Row & {
     type: string; mode: string; party_id: number; date: string; no: string;
     taxable: number; tax: number; net: number; round_off: number; narration: string;
-    cd_amt?: number; freight?: number; other_charges?: number;
+    old_metal?: number; cd_amt?: number; freight?: number; other_charges?: number;
   };
   db.prepare("DELETE FROM ledger_entries WHERE source='BILL' AND source_id=?").run(id);
   if (b.type.includes('CHALLAN')) return; // challans move stock only
@@ -1294,6 +1298,19 @@ function postBill(id: number) {
   } else {
     put(sysLedger(cg), halfA, !partyDr);
     put(sysLedger(sg), halfB, !partyDr);
+  }
+  // Old silver / gold taken in place of money is metal in hand, not an expense: Current Assets.
+  if (b.old_metal) {
+    let omId = (db.prepare("SELECT id FROM ledgers WHERE name='Old Gold & Silver'").get() as { id: number } | undefined)?.id;
+    if (!omId) {
+      const gid = (db.prepare("SELECT id FROM account_groups WHERE name IN ('Current Assets','Purchase Accounts') ORDER BY name LIMIT 1").get() as { id: number } | undefined)?.id;
+      if (gid) {
+        omId = createLedgerAtomic(activeCompanyId(), db, (c) =>
+          Number(db.prepare("INSERT INTO ledgers (name, group_id, is_system, company_id, ledger_code, unique_ledger_code) VALUES ('Old Gold & Silver', ?, 1, ?, ?, ?)").run(gid, c.company_id, c.ledger_code, c.unique_ledger_code).lastInsertRowid)
+        ).result;
+      }
+    }
+    if (omId) put(omId, b.old_metal, !partyDr);
   }
   if (b.cd_amt) {
     let cdId = (db.prepare("SELECT id FROM ledgers WHERE name LIKE 'Cash Discount%'").get() as { id: number } | undefined)?.id;
@@ -1339,6 +1356,10 @@ function saveBill(body: BillIn, id?: number) {
   body.date = isoDate(body.date);
   if (!body.party_id) throw new Error('Select party');
   if (body.type === 'SALE_RETURN' && !String(body.reason ?? '').trim()) throw new Error('Reason for the sale return is required');
+  if (id && body.old_metal === undefined) {
+    const old = db.prepare('SELECT old_metal FROM bills WHERE id=?').get(id) as { old_metal: number } | undefined;
+    body = { ...body, old_metal: old?.old_metal ?? 0 };
+  }
   const c = computeBill(body);
   // A bill is CASH only when the payments cover it fully; any pending amount is credit.
   if (body.payments && body.type !== 'COUNTER_SALE') {
@@ -1394,22 +1415,22 @@ function saveBill(body: BillIn, id?: number) {
   return tx(() => {
     const no = body.no?.trim() || nextNo('bills', body.type, BILL_PREFIX[body.type]);
     const args = [body.type, no, body.date, body.party_id, body.mode === 'CASH' ? 'CASH' : 'CREDIT',
-      c.gross, c.discount, c.taxable, c.tax, c.cd_pct, c.cd_amt, c.freight, c.other_charges, c.round_off, c.net, body.narration ?? '',
+      c.gross, c.discount, c.taxable, c.tax, c.old_metal, c.cd_pct, c.cd_amt, c.freight, c.other_charges, c.round_off, c.net, body.narration ?? '',
       body.mr_id ?? null, body.sale_type === 'CENTRAL' ? 'CENTRAL' : 'LOCAL',
       body.walkin_name ?? '', body.walkin_gstin ?? '', body.walkin_mobile ?? '', body.walkin_address ?? '',
       body.ref_no ?? '', body.ref_date ?? '', body.reason ?? '', body.against_bill_id || null, body.calc_type ?? '',
       Number(body.store_id) > 0 ? Number(body.store_id) : null] as SQLInputValue[];
     let billId = id;
     if (billId) {
-      db.prepare(`UPDATE bills SET type=?,no=?,date=?,party_id=?,mode=?,gross=?,discount=?,taxable=?,tax=?,cd_pct=?,cd_amt=?,freight=?,other_charges=?,round_off=?,net=?,narration=?,
+      db.prepare(`UPDATE bills SET type=?,no=?,date=?,party_id=?,mode=?,gross=?,discount=?,taxable=?,tax=?,old_metal=?,cd_pct=?,cd_amt=?,freight=?,other_charges=?,round_off=?,net=?,narration=?,
         mr_id=?,sale_type=?,walkin_name=?,walkin_gstin=?,walkin_mobile=?,walkin_address=?,ref_no=?,ref_date=?,reason=?,against_bill_id=?,calc_type=?,store_id=?
         WHERE id=?`).run(...args, billId);
       db.prepare('DELETE FROM bill_items WHERE bill_id=?').run(billId);
       db.prepare('DELETE FROM bill_payments WHERE bill_id=?').run(billId);
     } else {
-      billId = Number(db.prepare(`INSERT INTO bills (type,no,date,party_id,mode,gross,discount,taxable,tax,cd_pct,cd_amt,freight,other_charges,round_off,net,narration,
+      billId = Number(db.prepare(`INSERT INTO bills (type,no,date,party_id,mode,gross,discount,taxable,tax,old_metal,cd_pct,cd_amt,freight,other_charges,round_off,net,narration,
         mr_id,sale_type,walkin_name,walkin_gstin,walkin_mobile,walkin_address,ref_no,ref_date,reason,against_bill_id,calc_type,store_id)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...args).lastInsertRowid);
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...args).lastInsertRowid);
     }
     const insL = db.prepare(`INSERT INTO bill_items (bill_id,item_id,batch_id,batch,expiry,qty,free,rate,disc_pct,gst_rate,mrp,taxable,tax,amount,jw)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);

@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS bills (
   gross REAL NOT NULL DEFAULT 0, discount REAL NOT NULL DEFAULT 0,
   taxable REAL NOT NULL DEFAULT 0, tax REAL NOT NULL DEFAULT 0,
   cd_pct REAL NOT NULL DEFAULT 0, cd_amt REAL NOT NULL DEFAULT 0,
+  old_metal REAL NOT NULL DEFAULT 0,
   freight REAL NOT NULL DEFAULT 0, other_charges REAL NOT NULL DEFAULT 0,
   round_off REAL NOT NULL DEFAULT 0, net REAL NOT NULL DEFAULT 0,
   narration TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
@@ -217,6 +218,8 @@ const COMPANY_ALTERS = [
   'ALTER TABLE bills ADD COLUMN cd_amt REAL NOT NULL DEFAULT 0',
   'ALTER TABLE bills ADD COLUMN freight REAL NOT NULL DEFAULT 0',
   'ALTER TABLE bills ADD COLUMN other_charges REAL NOT NULL DEFAULT 0',
+  // JEWELLERY business: old silver / gold on the bill, signed (− less, + add).
+  'ALTER TABLE bills ADD COLUMN old_metal REAL NOT NULL DEFAULT 0',
   // JEWELLERY business: the line's DESCRIPTION window (gross / stone / diamond / purity / making …), as JSON.
   'ALTER TABLE bill_items ADD COLUMN jw TEXT',
   'ALTER TABLE items ADD COLUMN rate_a REAL NOT NULL DEFAULT 0',
@@ -704,6 +707,8 @@ export const companyRow = (id: unknown) => sysDb.prepare('SELECT * FROM companie
 
 const open_ = new Map<string, DatabaseSync>([['marg.db', sysDb]]);
 let currentCompanyId = 0;
+/** The database tx() has a transaction open on (requests run one at a time, start to end). */
+let txDb: DatabaseSync | null = null;
 
 /** Generate a random unique 3-digit numeric company_code in [100, 999]. */
 export function generateUniqueCompanyCode(): string {
@@ -747,8 +752,11 @@ export function createLedgerAtomic<T>(
   if (!/^[1-9]\d{2}$/.test(company_code)) throw new Error('Company code is missing or invalid');
 
   const sameDb = targetDb === sysDb;
-  sysDb.exec('BEGIN IMMEDIATE');
-  if (!sameDb) targetDb.exec('BEGIN IMMEDIATE');
+  // Called while a bill is being saved (tx): the company file is already in a transaction, which commits / rolls back there.
+  const ownTarget = !sameDb && targetDb !== txDb;
+  const ownSys = sysDb !== txDb;
+  if (ownSys) sysDb.exec('BEGIN IMMEDIATE');
+  if (ownTarget) targetDb.exec('BEGIN IMMEDIATE');
   try {
     sysDb.prepare('INSERT OR IGNORE INTO company_ledger_sequences (company_id, next_ledger_num) VALUES (?, 1001)').run(companyId);
     const seqRow = sysDb.prepare('UPDATE company_ledger_sequences SET next_ledger_num = next_ledger_num + 1 WHERE company_id=? RETURNING next_ledger_num - 1 AS seq').get(companyId) as { seq: number };
@@ -757,12 +765,12 @@ export function createLedgerAtomic<T>(
     const unique_ledger_code = `${company_code}${ledger_code}`;
     const codes = { company_id: companyId, company_code, ledger_code, unique_ledger_code };
     const result = fn(codes);
-    if (!sameDb) targetDb.exec('COMMIT');
-    sysDb.exec('COMMIT');
+    if (ownTarget) targetDb.exec('COMMIT');
+    if (ownSys) sysDb.exec('COMMIT');
     return { result, codes };
   } catch (e) {
-    if (!sameDb) { try { targetDb.exec('ROLLBACK'); } catch { /* ignore */ } }
-    try { sysDb.exec('ROLLBACK'); } catch { /* ignore */ }
+    if (ownTarget) { try { targetDb.exec('ROLLBACK'); } catch { /* ignore */ } }
+    if (ownSys) { try { sysDb.exec('ROLLBACK'); } catch { /* ignore */ } }
     throw e;
   }
 }
@@ -855,6 +863,7 @@ export type Row = Record<string, unknown>;
 
 export function tx<T>(fn: () => T): T {
   db.exec('BEGIN');
+  txDb = db;
   try {
     const r = fn();
     db.exec('COMMIT');
@@ -862,6 +871,8 @@ export function tx<T>(fn: () => T): T {
   } catch (e) {
     db.exec('ROLLBACK');
     throw e;
+  } finally {
+    txDb = null;
   }
 }
 

@@ -138,6 +138,8 @@ export interface Bill {
   discount: number;
   taxable: number;
   tax: number;
+  /** Jewellery: old silver / gold, signed (− less, + add). */
+  old_metal?: number;
   cd_amt?: number;
   freight?: number;
   other_charges?: number;
