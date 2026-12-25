@@ -59,6 +59,38 @@ const VT: Record<string, string> = {
   PURCHASE_RETURN: 'P.Rt', RECEIPT: 'Rcpt', PAYMENT: 'Pymt', CONTRA: 'Ctra', JOURNAL: 'Jrnl', DEBIT_NOTE: 'D.N.', CREDIT_NOTE: 'C.N.',
 };
 
+/**
+ * Ranks a ledger for the search box (-1 = no match).
+ * Intentionally excludes company_name/company_short/company_code so searching the open
+ * company's own name (e.g. "TAMRAKAR AGROTECH") doesn't match every ledger in the list.
+ * Supports multi-word queries and ignores extra whitespace.
+ */
+function ledgerSearchRank(a: Acc, meta: ReturnType<typeof getAccMeta>, rawQuery: string): number {
+  const norm = (s: unknown) => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const q = norm(rawQuery);
+  if (!q) return 0;
+  const name = norm(a.name);
+  const tokens = q.split(' ');
+  const haystack = [
+    name,
+    norm(a.city),
+    norm(a.ledger_code),
+    norm(a.unique_ledger_code),
+    norm(meta.village),
+    norm(meta.route),
+    norm(meta.mr),
+    norm(meta.phone),
+    norm(meta.gstin),
+  ].filter(Boolean).join(' ');
+  if (name === q) return 0;
+  if (name.startsWith(q)) return 1;
+  if (name.includes(q)) return 2;
+  if (tokens.length > 1 && tokens.every((t) => name.includes(t))) return 3;
+  if (haystack.includes(q)) return 4;
+  if (tokens.every((t) => haystack.includes(t))) return 5;
+  return -1;
+}
+
 export interface LedgerFilter {
   route: string;
   mr: string;
@@ -254,34 +286,24 @@ export async function allLedgers() {
 
   function filter() {
     const q = find.value.trim().toLowerCase();
-    view = all.filter((a) => {
+    const matched: { a: Acc; rank: number }[] = [];
+    for (const a of all) {
       const meta = getAccMeta(a);
-      if (filterState.route !== 'ALL' && meta.route.toLowerCase() !== filterState.route.toLowerCase()) return false;
-      if (filterState.mr !== 'ALL' && meta.mr.toLowerCase() !== filterState.mr.toLowerCase()) return false;
-      if (filterState.village !== 'ALL' && meta.village.toLowerCase() !== filterState.village.toLowerCase()) return false;
-      if (filterState.group !== 'ALL' && a.group_name.toLowerCase() !== filterState.group.toLowerCase()) return false;
-      if (filterState.balance === 'balance' && Math.abs(a.balance) <= 0.004) return false;
-      if (filterState.balance === 'dr' && a.balance <= 0.004) return false;
-      if (filterState.balance === 'cr' && a.balance >= -0.004) return false;
-      if (filterState.balance === 'zero' && Math.abs(a.balance) > 0.004) return false;
+      if (filterState.route !== 'ALL' && meta.route.toLowerCase() !== filterState.route.toLowerCase()) continue;
+      if (filterState.mr !== 'ALL' && meta.mr.toLowerCase() !== filterState.mr.toLowerCase()) continue;
+      if (filterState.village !== 'ALL' && meta.village.toLowerCase() !== filterState.village.toLowerCase()) continue;
+      if (filterState.group !== 'ALL' && a.group_name.toLowerCase() !== filterState.group.toLowerCase()) continue;
+      if (filterState.balance === 'balance' && Math.abs(a.balance) <= 0.004) continue;
+      if (filterState.balance === 'dr' && a.balance <= 0.004) continue;
+      if (filterState.balance === 'cr' && a.balance >= -0.004) continue;
+      if (filterState.balance === 'zero' && Math.abs(a.balance) > 0.004) continue;
 
-      if (q) {
-        const matches = a.name.toLowerCase().includes(q)
-          || (a.city && a.city.toLowerCase().includes(q))
-          || (a.company_name && a.company_name.toLowerCase().includes(q))
-          || (a.company_short && a.company_short.toLowerCase().includes(q))
-          || (a.company_code && a.company_code.toLowerCase().includes(q))
-          || (a.ledger_code && a.ledger_code.toLowerCase().includes(q))
-          || (a.unique_ledger_code && a.unique_ledger_code.toLowerCase().includes(q))
-          || meta.village.toLowerCase().includes(q)
-          || meta.route.toLowerCase().includes(q)
-          || meta.mr.toLowerCase().includes(q)
-          || meta.phone.toLowerCase().includes(q)
-          || meta.gstin.toLowerCase().includes(q);
-        if (!matches) return false;
-      }
-      return true;
-    });
+      const rank = q ? ledgerSearchRank(a, meta, q) : 0;
+      if (rank < 0) continue;
+      matched.push({ a, rank });
+    }
+    if (q) matched.sort((x, y) => x.rank - y.rank);
+    view = matched.map((x) => x.a);
     sel = Math.min(sel, Math.max(0, view.length - 1));
     if (q) sel = 0;
     draw();
@@ -558,34 +580,24 @@ export async function ledgerAlteration(group?: string, mode: 'modify' | 'delete'
 
   function filter() {
     const q = find.value.trim().toLowerCase();
-    view = all.filter((a) => {
+    const matched: { a: Acc; rank: number }[] = [];
+    for (const a of all) {
       const meta = getAccMeta(a);
-      if (filterState.route !== 'ALL' && meta.route.toLowerCase() !== filterState.route.toLowerCase()) return false;
-      if (filterState.mr !== 'ALL' && meta.mr.toLowerCase() !== filterState.mr.toLowerCase()) return false;
-      if (filterState.village !== 'ALL' && meta.village.toLowerCase() !== filterState.village.toLowerCase()) return false;
-      if (filterState.group !== 'ALL' && a.group_name.toLowerCase() !== filterState.group.toLowerCase()) return false;
-      if (filterState.balance === 'balance' && Math.abs(a.balance) <= 0.004) return false;
-      if (filterState.balance === 'dr' && a.balance <= 0.004) return false;
-      if (filterState.balance === 'cr' && a.balance >= -0.004) return false;
-      if (filterState.balance === 'zero' && Math.abs(a.balance) > 0.004) return false;
+      if (filterState.route !== 'ALL' && meta.route.toLowerCase() !== filterState.route.toLowerCase()) continue;
+      if (filterState.mr !== 'ALL' && meta.mr.toLowerCase() !== filterState.mr.toLowerCase()) continue;
+      if (filterState.village !== 'ALL' && meta.village.toLowerCase() !== filterState.village.toLowerCase()) continue;
+      if (filterState.group !== 'ALL' && a.group_name.toLowerCase() !== filterState.group.toLowerCase()) continue;
+      if (filterState.balance === 'balance' && Math.abs(a.balance) <= 0.004) continue;
+      if (filterState.balance === 'dr' && a.balance <= 0.004) continue;
+      if (filterState.balance === 'cr' && a.balance >= -0.004) continue;
+      if (filterState.balance === 'zero' && Math.abs(a.balance) > 0.004) continue;
 
-      if (q) {
-        const matches = a.name.toLowerCase().includes(q)
-          || (a.city && a.city.toLowerCase().includes(q))
-          || (a.company_name && a.company_name.toLowerCase().includes(q))
-          || (a.company_short && a.company_short.toLowerCase().includes(q))
-          || (a.company_code && a.company_code.toLowerCase().includes(q))
-          || (a.ledger_code && a.ledger_code.toLowerCase().includes(q))
-          || (a.unique_ledger_code && a.unique_ledger_code.toLowerCase().includes(q))
-          || meta.village.toLowerCase().includes(q)
-          || meta.route.toLowerCase().includes(q)
-          || meta.mr.toLowerCase().includes(q)
-          || meta.phone.toLowerCase().includes(q)
-          || meta.gstin.toLowerCase().includes(q);
-        if (!matches) return false;
-      }
-      return true;
-    });
+      const rank = q ? ledgerSearchRank(a, meta, q) : 0;
+      if (rank < 0) continue;
+      matched.push({ a, rank });
+    }
+    if (q) matched.sort((x, y) => x.rank - y.rank);
+    view = matched.map((x) => x.a);
     sel = Math.min(sel, Math.max(0, view.length - 1));
     if (q) sel = 0;
     if (footCnt) footCnt.textContent = String(view.length);

@@ -5,13 +5,14 @@ import { menuPermsFromFeatures, leavesForAction } from '../shared/menuPerms.ts';
 import { USER_MENU, type MenuEntry } from '../client/menu.ts';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { initRestaurant } from './restaurantDb.ts';
 
 export const dataDir = join(process.cwd(), 'data');
 mkdirSync(join(dataDir, 'companies'), { recursive: true });
 
 function open(file: string) {
   const d = new DatabaseSync(join(dataDir, file));
-  d.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  d.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   return d;
 }
 
@@ -81,6 +82,7 @@ CREATE TABLE IF NOT EXISTS bills (
   gross REAL NOT NULL DEFAULT 0, discount REAL NOT NULL DEFAULT 0,
   taxable REAL NOT NULL DEFAULT 0, tax REAL NOT NULL DEFAULT 0,
   cd_pct REAL NOT NULL DEFAULT 0, cd_amt REAL NOT NULL DEFAULT 0,
+  old_metal REAL NOT NULL DEFAULT 0,
   freight REAL NOT NULL DEFAULT 0, other_charges REAL NOT NULL DEFAULT 0,
   round_off REAL NOT NULL DEFAULT 0, net REAL NOT NULL DEFAULT 0,
   narration TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
@@ -217,6 +219,8 @@ const COMPANY_ALTERS = [
   'ALTER TABLE bills ADD COLUMN cd_amt REAL NOT NULL DEFAULT 0',
   'ALTER TABLE bills ADD COLUMN freight REAL NOT NULL DEFAULT 0',
   'ALTER TABLE bills ADD COLUMN other_charges REAL NOT NULL DEFAULT 0',
+  // JEWELLERY business: old silver / gold on the bill, signed (− less, + add).
+  'ALTER TABLE bills ADD COLUMN old_metal REAL NOT NULL DEFAULT 0',
   // JEWELLERY business: the line's DESCRIPTION window (gross / stone / diamond / purity / making …), as JSON.
   'ALTER TABLE bill_items ADD COLUMN jw TEXT',
   'ALTER TABLE items ADD COLUMN rate_a REAL NOT NULL DEFAULT 0',
@@ -265,7 +269,7 @@ function itemsUniqueByPack(d: DatabaseSync) {
       d.exec('DROP TABLE items');
       d.exec('ALTER TABLE items_new RENAME TO items');
       d.exec('COMMIT');
-    } catch (e) { d.exec('ROLLBACK'); throw e; } finally { d.exec('PRAGMA foreign_keys = ON'); }
+    } catch (e) { if (d.isTransaction) { try { d.exec('ROLLBACK'); } catch { /* ignore */ } } throw e; } finally { d.exec('PRAGMA foreign_keys = ON'); }
   }
   d.exec("UPDATE items SET pack='' WHERE pack IS NULL");
   d.exec('CREATE UNIQUE INDEX IF NOT EXISTS items_name_pack ON items (name COLLATE NOCASE, pack COLLATE NOCASE)');
@@ -568,6 +572,9 @@ try { sysDb.exec("ALTER TABLE users ADD COLUMN company_ids TEXT NOT NULL DEFAULT
 try { sysDb.exec("ALTER TABLE users ADD COLUMN shared_ledger_mode TEXT NOT NULL DEFAULT 'DEFAULT'"); } catch { /* already there */ }
 // COMPANY CREATION's other fields (phone, licences, working style …) as JSON.
 try { sysDb.exec("ALTER TABLE companies ADD COLUMN details TEXT NOT NULL DEFAULT '{}'"); } catch { /* already there */ }
+// Restaurant companies (tables, KOT, kitchen …) are marked here; see restaurantDb.ts.
+try { sysDb.exec('ALTER TABLE companies ADD COLUMN is_restaurant INTEGER NOT NULL DEFAULT 0'); } catch { /* already there */ }
+try { sysDb.exec("ALTER TABLE companies ADD COLUMN db_type TEXT NOT NULL DEFAULT 'standard'"); } catch { /* already there */ }
 export const SEED_DEMO = process.env.SEED_DEMO === 'true';
 
 // The first company lives in marg.db itself if demo data is enabled.
@@ -698,7 +705,7 @@ function seedSystem() {
 seedSystem();
 
 // ---------------------------------------------------------------- companies
-export interface CompanyRow { id: number; name: string; station: string; address1: string; address2: string; gstin: string; state: string; file: string; company_code: string | null }
+export interface CompanyRow { id: number; name: string; station: string; address1: string; address2: string; gstin: string; state: string; file: string; company_code: string | null; is_restaurant: number; db_type: string }
 
 export const companyRow = (id: unknown) => sysDb.prepare('SELECT * FROM companies WHERE id=?').get(Number(id)) as CompanyRow | undefined;
 
@@ -833,6 +840,7 @@ export function companyDb(c: CompanyRow): DatabaseSync {
   if (!d) {
     d = open(c.file);
     initCompany(d, { name: c.company_code ? `${c.name}-${c.company_code}` : c.name, address1: c.address1, address2: c.address2, gstin: c.gstin, state: c.state, fy_start: currentFy() }, false);
+    if (c.is_restaurant) initRestaurant(d);
     open_.set(c.file, d);
   }
   return d;
@@ -853,20 +861,51 @@ export function activeCompanyId(): number {
 
 export type Row = Record<string, unknown>;
 
+const txDepth = new WeakMap<DatabaseSync, number>();
+
 export function tx<T>(fn: () => T): T {
-  db.exec('BEGIN');
+  const target = db;
+  const depth = txDepth.get(target) ?? 0;
+  if (depth === 0) {
+    // Recover if a prior request left a dangling transaction open on this connection.
+    if (target.isTransaction) {
+      try { target.exec('ROLLBACK'); } catch { /* ignore */ }
+    }
+    target.exec('BEGIN IMMEDIATE');
+    txDepth.set(target, 1);
+    try {
+      const r = fn();
+      target.exec('COMMIT');
+      return r;
+    } catch (e) {
+      if (target.isTransaction) {
+        try { target.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      }
+      throw e;
+    } finally {
+      txDepth.set(target, 0);
+    }
+  }
+  const sp = `sp_${depth}`;
+  target.exec(`SAVEPOINT ${sp}`);
+  txDepth.set(target, depth + 1);
   try {
     const r = fn();
-    db.exec('COMMIT');
+    target.exec(`RELEASE SAVEPOINT ${sp}`);
     return r;
   } catch (e) {
-    db.exec('ROLLBACK');
+    try {
+      target.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+      target.exec(`RELEASE SAVEPOINT ${sp}`);
+    } catch { /* preserve original error */ }
     throw e;
+  } finally {
+    txDepth.set(target, depth);
   }
 }
 
 export function sysLedger(name: string): number {
-  const r = db.prepare('SELECT id FROM ledgers WHERE name=?').get(name) as { id: number } | undefined;
+  const r = db.prepare('SELECT id FROM ledgers WHERE name=? COLLATE NOCASE').get(name) as { id: number } | undefined;
   if (!r) {
     if (name === SYS.IGST_OUT || name === SYS.IGST_IN) {
       const g = db.prepare("SELECT id FROM account_groups WHERE name='Duties & Taxes'").get() as { id: number } | undefined;

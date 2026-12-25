@@ -14,6 +14,7 @@ import { usersWindow, rolesWindow } from './admin.ts';
 import { session, canAction, isSuper, menuTickedFor } from './session.ts';
 import { menuKeyOf, leavesForAction, leavesForLabel } from '../shared/menuPerms.ts';
 import { margNumber } from './margui.ts';
+import { restaurantOn, restKey, restMenu, restRun, useCompany } from './restaurant.ts';
 
 // ------------------------------------------------------------------ actions
 const ACTIONS: Record<string, (arg?: string) => unknown> = {
@@ -29,7 +30,8 @@ const ACTIONS: Record<string, (arg?: string) => unknown> = {
   'item.list': () => currentStock(),
   'item.prices': (by) => priceList(by === 'company'),
   'item.register': () => itemRegister(),
-  'company.edit': () => companyForm(),
+  'company.edit': () => (restaurantOn() ? restRun('control') : companyForm()),
+  'rest': (what) => restRun(what),   // restaurant companies only
   'company.change': () => switchCompany(),
   'master.stats': () => masterStats(),
   'bill.new': (t) => saleEntry(t!),
@@ -169,7 +171,7 @@ const STARTER: [label: string, action: string, count: number][] = [
 // (count 0, and `at` far in the past), keeping their own order among themselves.
 const starterSeen = (): Seen[] => STARTER.map(([label, action, count], i) => ({ label, action, count: 0, at: STARTER.length * 10 - i * 10 + count }));
 /** Not screens: these don't go into Most / Recently viewed. */
-const NOT_VIEWED = new Set(['exit', 'user.change', 'company.change', 'user.password', 'menu.open', 'refresh']);
+const NOT_VIEWED = new Set(['exit', 'user.change', 'company.change', 'user.password', 'menu.open', 'refresh', 'rest']);
 const seenKey = () => `seen:${session()?.name ?? ''}`;
 function loadSeen(): Seen[] {
   try {
@@ -252,7 +254,7 @@ function shortcutAllowed(label: string, action: string): boolean {
   return leaves.some((l) => menuTickedFor(l.key)) && (!action || canAction(action));
 }
 /** Opens a real screen? Items whose screen isn't built would only show "404 — NOT EXIST", so they are left out. */
-const works = (action?: string) => !!action && !!ACTIONS[action.split(':')[0]];
+const works = (action?: string) => !!action && !!ACTIONS[action.split(':')[0]] && (restaurantOn() || !action.startsWith('rest:'));
 function pruneDead(items: MenuEntry[]): MenuEntry[] {
   const out: MenuEntry[] = [];
   for (const m of items) {
@@ -278,6 +280,8 @@ function applyRole() {
   simpleMenu = isUserRole();
   const rawTree = simpleMenu ? (filterTree(LIVE_USER_MENU) as MenuItem[]) : isSuper() ? (dropJewel(LIVE_MENU) as MenuItem[]) : (filterTree(LIVE_MENU) as MenuItem[]);
   TREE = rawTree;
+  const extra = restMenu();
+  if (extra) TREE = [...TREE, extra];
   closeMenu();
   renderQuick();
   renderSeen();
@@ -588,6 +592,7 @@ async function refreshInfo() {
   const fy = `${new Date(c.fy_start).toLocaleString('en', { month: 'short' })}., ${c.fy_start.slice(0, 4)} - ${new Date(c.fy_end).toLocaleString('en', { month: 'short' })}., ${c.fy_end.slice(0, 4)}`;
   document.getElementById('companyinfo')!.innerHTML = `<div>${esc(c.name)}</div><div>${esc(c.address1)}</div><div>${esc(c.address2)}</div><div>GSTIN:${esc(c.gstin)}&nbsp; ${fy}</div>`;
   document.getElementById('titlebar')!.textContent = `Flow Ledger|Web|${c.name} ${c.fy_start.slice(0, 4)}-${c.fy_end.slice(0, 4)}|USER-${user}${session() ? ` [${session()!.role}]` : ''}|MAIN COMPUTER`;
+  if (useCompany(c, run)) applyRole();
 }
 function tick() {
   const d = new Date();
@@ -713,6 +718,9 @@ document.addEventListener('keydown', async (e) => {
   // Browser defaults we take over (Ctrl+W close tab, Ctrl+L address bar, Ctrl+P print, F-keys, …)
   // Ctrl+C/V/X/A/Z stay native so text editing still works.
   if (e.altKey || /F\d+$/.test(k) || (e.ctrlKey && !['C', 'V', 'X', 'A', 'Z', 'Y', 'ArrowLeft', 'ArrowRight', 'Backspace'].includes(k.split('+').pop()!))) e.preventDefault();
+
+  // Table grid keys and Ctrl+E of a restaurant company; false in every other company.
+  if ((winCount() || !(menuActive || path.length > 0)) && restKey(k)) { e.preventDefault(); return; }
 
   // Active windows/dialogs get first priority over keys
   if (winCount()) {

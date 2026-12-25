@@ -83,8 +83,8 @@ async function billHtml(id: number) {
 
   const companyName = (c.name || 'TAMRAKAR AGRO BORI').toUpperCase();
   const companyAddress = (c.address1 || 'BAZAR CHOWK BORI').toUpperCase();
-  const companyPhone = c.phone || cDet.phone || '6267594738';
-  const companyGstin = c.gstin || '22ANYPT1907C1ZX';
+  const companyPhone = c.phone || cDet.phone || '';
+  const companyGstin = c.gstin || '';
 
   const partyName = (b.walkin_name || p.name || 'CASH').toUpperCase();
   const partyPhone = b.walkin_mobile || p.phone || pDet.mobile || '';
@@ -406,6 +406,7 @@ async function billHtml(id: number) {
         <div class="totals-box">
           <div class="t-row"><span>Discount</span> <b>${Number(b.discount || totDisc || 0).toFixed(2)}</b></div>
           <div class="t-row"><span>GST</span> <b>${Number(totTotalGst || b.tax || 0).toFixed(2)}</b></div>
+          ${b.old_metal ? `<div class="t-row"><span>Old Silver &amp; Gold (${b.old_metal < 0 ? 'Less' : 'Add'})</span> <b>${b.old_metal < 0 ? '-' : '+'}${Math.abs(b.old_metal).toFixed(2)}</b></div>` : ''}
           ${b.cd_amt ? `<div class="t-row"><span>Cash Discount</span> <b>${Number(b.cd_amt).toFixed(2)}</b></div>` : ''}
           <div class="t-row"><span>FREIGHT</span> <b>${Number(b.freight || 0).toFixed(2)}</b></div>
           ${b.other_charges ? `<div class="t-row"><span>Other Charges</span> <b>${Number(b.other_charges).toFixed(2)}</b></div>` : ''}
@@ -416,7 +417,7 @@ async function billHtml(id: number) {
       </div>
 
       <!-- WORDS ROW -->
-      <div class="inv-words">Rs. ${inWords(b.net)}</div>
+      <div class="inv-words">Rs. ${b.net < 0 ? 'Minus ' : ''}${inWords(Math.abs(b.net))}</div>
 
       <!-- BOTTOM SECTION -->
       ${jewel ? `
@@ -433,7 +434,7 @@ async function billHtml(id: number) {
           <div class="bal-row" style="font-weight:900"><span>TOTAL BALANCE</span> <b>${Number(totalBal).toFixed(2)}</b></div>
         </div>
         <div class="b-box box3">
-          <div class="rec-title">Reciver</div>
+          <div class="rec-title">Receiver</div>
         </div>
         <div class="b-box box4">
           <div class="auth-co">For ${esc(companyName)}</div>
@@ -447,7 +448,7 @@ async function billHtml(id: number) {
           <div>Bills not paid due date will attract 24% interest.</div>
         </div>
         <div class="b-box agro-rec">
-          <div class="rec-title">Reciver</div>
+          <div class="rec-title">Receiver</div>
         </div>
         <div class="b-box agro-auth">
           <div class="auth-co">For ${esc(companyName)}</div>

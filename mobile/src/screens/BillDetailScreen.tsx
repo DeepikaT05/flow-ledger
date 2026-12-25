@@ -122,6 +122,7 @@ export const BillDetailScreen: React.FC<{ navigation: any; route: any }> = ({ na
             <KV k="Taxable" v={money(bill.taxable)} />
             <KV k="CGST" v={money(bill.tax / 2)} />
             <KV k="SGST" v={money(bill.tax / 2)} />
+            {bill.old_metal ? <KV k="Old Silver & Gold" v={`${bill.old_metal < 0 ? '−' : '+'} ${money(Math.abs(bill.old_metal))}`} /> : null}
             {bill.cd_amt ? <KV k="Cash Discount" v={`− ${money(bill.cd_amt)}`} /> : null}
             {bill.freight ? <KV k="Freight" v={money(bill.freight)} /> : null}
             {bill.other_charges ? <KV k="Other Charges" v={money(bill.other_charges)} /> : null}

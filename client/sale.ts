@@ -8,6 +8,7 @@ import { ledgerForm, itemForm, type Ledger, type Item } from './masters.ts';
 import { creditStatus, creditBadge } from './creditlimit.ts';
 import { canAction, seeCost, canBackdate, session, NO_DATE } from './session.ts';
 import { isJewellery, pickJewelItem, jewelDetail, askPurchaseRef, pickSaleRef, jwFromRef, partyHistory, partyMetal, type JwLine, type JwRef } from './jewellery.ts';
+import { resolveBillType } from './companyform.ts';
 
 /** A store from STORE MASTER: a sale bills the products kept in that store. */
 export interface StoreRef { id: number; name: string }
@@ -472,6 +473,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   /** JEWELLERY: the party's metal account from PARTY HISTORY (pure weight; + = with the party). */
   let metalBal = { gold: 0, silver: 0 };
   let retInfo: ReturnInfo | null = null;
+  /** JEWELLERY: old silver / gold taken from the party. Signed: less (−) or add (+) on the bill value. */
+  let oldMetal = 0;
   let cdPct = 0;
   let cdAmt = 0;
   let freight = 0;
@@ -639,11 +642,11 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     const taxable = r2(t.reduce((s, x) => s + x.taxable, 0));
     const tax = r2(t.reduce((s, x) => s + x.tax, 0));
     const effectiveCd = cdPct > 0 ? r2(taxable * (cdPct / 100)) : r2(cdAmt);
-    const subtotal = r2(taxable + tax - effectiveCd + freight + otherCharges);
+    const subtotal = r2(taxable + tax + oldMetal - effectiveCd + freight + otherCharges);
     const roundOff = manualRoundOff != null ? manualRoundOff : r2(Math.round(subtotal) - subtotal);
     const net = r2(subtotal + roundOff);
     const mrpValue = r2(live.reduce((s, r) => s + (r.jw ? r.jw.mrp * (r.jw.sets || 1) : r.qty * (r.mrp ?? 0)), 0));
-    return { live, gross, taxable, tax, cdPct, cdAmt: effectiveCd, freight, otherCharges, roundOff, net, mrpValue };
+    return { live, gross, taxable, tax, oldMetal, cdPct, cdAmt: effectiveCd, freight, otherCharges, roundOff, net, mrpValue };
   }
   function renderTotals() {
     const { live, gross, taxable, tax, net, mrpValue, cdPct: cdp, cdAmt: cda, freight: fr, otherCharges: ot, roundOff: ro } = totals();
@@ -673,6 +676,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         <div class="kv"><span class="k">GST%</span><b>${f2(tax)}</b></div>
         ${isPurchase(type) ? '<div class="kv"><span class="k">CASH PURCHASE</span><b>0.00</b></div>'
           : '<div class="kv"><span class="k">PURCHASE TAX CAR:</span><b>0.00</b></div><div class="kv"><span class="k">TAX PAID ON PURC:</span><b>0.00</b></div>'}
+        <div class="kv clickable" data-fld="old" title="Click to edit Old Silver &amp; Gold"><span class="k">OLD SILVER &amp; GOLD</span><b>${f2(oldMetal)}</b></div>
         <div class="kv clickable" data-fld="cd" title="Click or Press F8 to edit Cash Discount"><span class="k">CASH DISCOUNT ${cdp ? `(${cdp}%)` : ''}</span><b>${f2(cda)}</b></div>`;
       void ro;   // round-off is applied in BILL ADJUSTMENT; MARG's jewellery footer does not list it
       void fr; void ot;
@@ -739,7 +743,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       const reason = l.approval_remarks ? ` (${l.approval_remarks})` : '';
       toast(`⚠ Credit sales blocked: "${l.name}" is ${l.approval_status}${reason}`, true);
     }
-    saleType = (l.state || company.state) === company.state ? 'LOCAL' : 'CENTRAL';
+    saleType = resolveBillType(l, company);
     typeI.value = saleType;
     if (!isPurchase(type)) {
       const dr = (l.default_selling_rate || '').toUpperCase();
@@ -966,6 +970,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       against_bill_id: retInfo?.bill?.id ?? null, calc_type: retInfo?.calc ?? '',
       store_id: storeAware ? store.id : null,
       payments: payments.map((p) => ({ ledger_id: p.ledger_id, amount: p.amount, remark: p.remark, detail: p.detail })),
+      old_metal: t.oldMetal,
       cd_pct: t.cdPct,
       cd_amt: t.cdAmt,
       freight: t.freight,
@@ -1033,15 +1038,17 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     } catch (e) { toast((e as Error).message, true); }
   }
 
-  /** BILL ADJUSTMENT / BILL SUNDRY window (Cash Discount, Freight, Other charges, Round Off). */
-  function billAdjustmentsWindow(initialFocus: 'cd' | 'freight' | 'round' | 'other' = 'cd'): Promise<boolean> {
+  /** BILL ADJUSTMENT / BILL SUNDRY window (Old Silver & Gold for jewellery, Cash Discount, Freight, Other charges, Round Off). */
+  function billAdjustmentsWindow(initialFocus: 'old' | 'cd' | 'freight' | 'round' | 'other' = jewel ? 'old' : 'cd'): Promise<boolean> {
     return new Promise((resolve) => {
       const curTotals = totals();
       const p = margPop('BILL ADJUSTMENT / BILL SUNDRY',
         '<span><b>Enter</b>-Next</span><span><b>F10/End</b>-Save</span><span><b>Esc</b>-Close</span>',
-        '540px');
+        jewel ? '620px' : '540px');
       const box = h('div', { class: 'marg-bill-sundry' });
 
+      let tempOldAmt = Math.abs(oldMetal);
+      let tempOldSign = oldMetal > 0 ? 1 : -1;   // LESS unless the bill was saved with ADD
       let tempCdPct = cdPct;
       let tempCdAmt = curTotals.cdAmt;
       let tempFreight = freight;
@@ -1052,7 +1059,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       let cdByAmt = tempCdPct === 0 && tempCdAmt > 0;
       const calcPreviewNet = () => {
         const effCd = (!cdByAmt && tempCdPct > 0) ? r2(curTotals.taxable * (tempCdPct / 100)) : r2(tempCdAmt);
-        const sub = r2(curTotals.taxable + curTotals.tax - effCd + tempFreight + tempOther);
+        const sub = r2(curTotals.taxable + curTotals.tax + tempOldSign * tempOldAmt - effCd + tempFreight + tempOther);
         if (autoRound) tempRound = r2(Math.round(sub) - sub);
         const n = r2(sub + tempRound);
         return { effCd, sub, n };
@@ -1069,6 +1076,11 @@ export async function saleEntry(type = 'SALE', billId?: number) {
             <td class="lbl">Total GST</td>
             <td class="val">₹ ${f2(curTotals.tax)}</td>
           </tr>
+          ${jewel ? `<tr>
+            <td class="lbl">Old Silver &amp; Gold</td>
+            <td style="white-space:nowrap">₹ <input type="number" step="0.01" min="0" class="sundry-inp" data-f="old_metal" value="${tempOldAmt ? f2(tempOldAmt) : ''}" placeholder="0.00">
+              <select class="sundry-sign" data-f="old_sign" title="Press - for Less, + for Add"><option value="-1">Less (-)</option><option value="1">Add (+)</option></select></td>
+          </tr>` : ''}
           <tr>
             <td class="lbl">Cash Discount (CD %)</td>
             <td><input type="number" step="0.01" class="sundry-inp" data-f="cd_pct" value="${tempCdPct ? f2(tempCdPct) : ''}" placeholder="0.00"> %</td>
@@ -1103,6 +1115,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       `;
       p.body.append(box);
 
+      const oldInp = box.querySelector('input[data-f="old_metal"]') as HTMLInputElement | null;
+      const oldSign = box.querySelector('select[data-f="old_sign"]') as HTMLSelectElement | null;
       const cdPctInp = box.querySelector('input[data-f="cd_pct"]') as HTMLInputElement;
       const cdAmtInp = box.querySelector('input[data-f="cd_amt"]') as HTMLInputElement;
       const frInp = box.querySelector('input[data-f="freight"]') as HTMLInputElement;
@@ -1121,6 +1135,18 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         }
         netDisp.textContent = `₹ ${f2(n)}`;
       };
+
+      const setOldSign = (sign: number) => {
+        tempOldSign = sign;
+        if (oldSign) oldSign.value = String(sign);
+        refreshNet();
+      };
+      if (oldSign) oldSign.value = String(tempOldSign);
+      oldInp?.addEventListener('input', () => {
+        tempOldAmt = r2(Math.abs(Number(oldInp.value) || 0));
+        refreshNet();
+      });
+      oldSign?.addEventListener('change', () => setOldSign(Number(oldSign.value)));
 
       cdPctInp.addEventListener('input', () => {
         cdByAmt = false;
@@ -1159,6 +1185,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       });
 
       const applyAndClose = () => {
+        oldMetal = tempOldAmt ? r2(tempOldSign * tempOldAmt) : 0;
         const rawPct = Math.max(0, Number(cdPctInp.value) || 0);
         const rawAmt = Math.max(0, Number(cdAmtInp.value) || 0);
         if (cdByAmt) {
@@ -1187,9 +1214,10 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       box.querySelector('button[data-a="ok"]')?.addEventListener('click', applyAndClose);
       box.querySelector('button[data-a="cancel"]')?.addEventListener('click', () => { p.close(); resolve(false); });
 
-      const inputs = [cdPctInp, cdAmtInp, frInp, otInp, rdInp];
+      const inputs = [...(oldInp ? [oldInp] : []), cdPctInp, cdAmtInp, frInp, otInp, rdInp];
       let focusEl = cdPctInp;
-      if (initialFocus === 'freight') focusEl = frInp;
+      if (initialFocus === 'old' && oldInp) focusEl = oldInp;
+      else if (initialFocus === 'freight') focusEl = frInp;
       else if (initialFocus === 'round') focusEl = rdInp;
       else if (initialFocus === 'other') focusEl = otInp;
 
@@ -1198,6 +1226,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
 
       p.onKey = (_e, k) => {
         const active = document.activeElement as HTMLInputElement;
+        if (oldInp && active === oldInp && (k === '-' || k === '+')) { setOldSign(k === '-' ? -1 : 1); return true; }
+        if (oldInp && k === 'Enter' && document.activeElement === oldSign) { cdPctInp.focus(); cdPctInp.select(); return true; }
         if (k === 'Enter') {
           const idx = inputs.indexOf(active);
           if (idx >= 0 && idx < inputs.length - 1) {
@@ -1426,6 +1456,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     payments = [];
     walkin = { name: '', gstin: '', mobile: '', address: '' };
     retInfo = null;
+    oldMetal = 0;
     cdPct = 0;
     cdAmt = 0;
     freight = 0;
@@ -1617,7 +1648,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     }
     if (k === 'F11') {
       const netAmt = totals().net;
-      margAsk(`Bill Amount: ₹${f2(netAmt)}\nEnter Cash Tendered:`, String(Math.ceil(netAmt))).then((tendered) => {
+      margAsk(`Bill Amount: ₹${f2(netAmt)}\nEnter Cash Tendered:`, String(Math.max(0, Math.ceil(netAmt)))).then((tendered) => {
         if (tendered != null) {
           const rec = Number(tendered) || 0;
           const ret = r2(rec - netAmt);
@@ -1764,6 +1795,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       const m = (await api<Salesman[]>('/salesmen')).find((x) => x.id === b.mr_id);
       if (m) { mr = m; mrI.value = m.name; }
     }
+    oldMetal = Number(b.old_metal || 0);
     cdPct = Number(b.cd_pct || 0);
     cdAmt = Number(b.cd_amt || 0);
     freight = Number(b.freight || 0);

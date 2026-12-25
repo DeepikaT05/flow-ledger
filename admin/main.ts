@@ -6,7 +6,7 @@
 import { MENU_TREE, SPECIAL, GRANTABLE, type MenuNode } from '../shared/menuPerms.ts';
 
 interface Me { token: string; id: number; name: string; role: string; is_super: boolean }
-interface Company { id: number; name: string; station: string; address1: string | null; address2: string | null; gstin: string | null; state: string | null; file: string; company_code?: string; shared_ledger_company_ids?: number[] }
+interface Company { id: number; name: string; station: string; address1: string | null; address2: string | null; gstin: string | null; state: string | null; file: string; company_code?: string; shared_ledger_company_ids?: number[]; is_restaurant?: number }
 interface User {
   id: number;
   name: string;
@@ -137,9 +137,9 @@ function openModal(title: string, body: Node, foot: Node[], onClose?: () => void
 }
 
 interface Field {
-  name: string; label: string; type?: 'text' | 'password' | 'select';
+  name: string; label: string; type?: 'text' | 'password' | 'select' | 'toggle';   // toggle: value 'Y' or ''
   value?: string; options?: { value: string; label: string }[];
-  required?: boolean; placeholder?: string; hint?: string; upper?: boolean; maxlength?: number;
+  required?: boolean; placeholder?: string; hint?: string; upper?: boolean; maxlength?: number; disabled?: boolean;
 }
 
 function formModal(title: string, fields: Field[], submit: string, onSubmit: (v: Record<string, string>) => Promise<unknown>) {
@@ -148,6 +148,11 @@ function formModal(title: string, fields: Field[], submit: string, onSubmit: (v:
   const form = h('form', { class: 'form', novalidate: true },
     fields.map((f) => {
       const id = `f-${f.name}`;
+      if (f.type === 'toggle') {
+        const box = h('input', { id, name: f.name, type: 'checkbox', style: 'width:20px;height:20px;margin:0', checked: f.value === 'Y', disabled: f.disabled });
+        inputs.set(f.name, box);
+        return h('label', { class: 'field', for: id }, h('span', { style: 'display:flex;align-items:center;gap:10px' }, box, h('span', { class: 'field-label' }, f.label)), f.hint ? h('small', {}, f.hint) : null);
+      }
       const input = f.type === 'select'
         ? h('select', { id, name: f.name }, (f.options ?? []).map((o) => h('option', { value: o.value, selected: o.value === f.value }, o.label)))
         : h('input', {
@@ -169,7 +174,7 @@ function formModal(title: string, fields: Field[], submit: string, onSubmit: (v:
   async function go() {
     const v: Record<string, string> = {};
     for (const f of fields) {
-      const raw = inputs.get(f.name)!.value;
+      const raw = f.type === 'toggle' ? ((inputs.get(f.name) as HTMLInputElement).checked ? 'Y' : '') : inputs.get(f.name)!.value;
       v[f.name] = f.type === 'password' ? raw : raw.trim();
     }
     const miss = fields.find((f) => f.required && !v[f.name]);
@@ -323,7 +328,7 @@ const STATES = ['Andaman and Nicobar Islands', 'Andhra Pradesh', 'Arunachal Prad
 
 const fyStartYear = () => { const d = new Date(); return d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1; };
 
-function companyForm(c?: Company) {
+function companyForm(c?: Company, locked = false) {
   const cur = fyStartYear();
   const fields: Field[] = [
     { name: 'name', label: 'Company name', required: true, upper: true, value: c?.name },
@@ -350,6 +355,12 @@ function companyForm(c?: Company) {
     { name: 'gstin', label: 'GSTIN', upper: true, maxlength: 15, value: c?.gstin ?? '' },
     { name: 'state', label: 'State', type: 'select', value: c?.state || 'Chhattisgarh', options: STATES.map((s) => ({ value: s, label: s })) },
   ];
+  // A restaurant's Business Type is fixed by this switch (the server sets it).
+  if (c?.is_restaurant) fields.splice(fields.findIndex((f) => f.name === 'business_type'), 1);
+  fields.push({
+    name: 'is_restaurant', label: 'Restaurant Company', type: 'toggle', value: c?.is_restaurant ? 'Y' : '', disabled: locked,
+    hint: locked ? 'This company already has vouchers, so its type cannot be changed' : 'Tables, KOT, kitchen and bill conversion (Marg RESTAURANT [TABLE WISE]). Leave off for every other business',
+  });
   if (!c) {
     fields.push({
       name: 'fy_start', label: 'First financial year', type: 'select', value: `${cur}-04-01`,
@@ -357,12 +368,22 @@ function companyForm(c?: Company) {
     });
   }
   formModal(c ? `Edit ${c.name}` : 'New company', fields, c ? 'Save changes' : 'Create company', async (v) => {
-    const body = { ...v, name: v.name.toUpperCase(), station: '', gstin: v.gstin.toUpperCase() };
+    const body = { ...v, is_restaurant: v.is_restaurant === 'Y', name: v.name.toUpperCase(), station: '', gstin: v.gstin.toUpperCase() };
     if (c) await api(`/companies/${c.id}`, 'PUT', body);
     else await api('/companies', 'POST', body);
     toast(c ? 'Company updated' : `${body.name} created`);
     render();
   });
+}
+
+/** ZIP with one CSV per table (restaurant companies). */
+async function csvBackup(c: Company) {
+  const res = await fetch(`${SERVER}/api/companies/${c.id}/csv-backup`, { headers: { Authorization: `Bearer ${me?.token ?? ''}` } });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? 'Backup failed');
+  const a = h('a', { href: URL.createObjectURL(await res.blob()), download: decodeURIComponent(res.headers.get('X-File-Name') ?? 'backup.zip') });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast(`Downloaded: ${a.download}`);
 }
 
 async function companiesView(root: HTMLElement) {
@@ -437,7 +458,7 @@ async function companiesView(root: HTMLElement) {
   };
 
   const card = (c: Company) => h('article', { class: 'card' },
-    h('div', { class: 'card-top' }, h('h3', {}, c.name), h('div', { style: 'display:flex;gap:6px;align-items:center;' }, c.company_code ? h('span', { class: 'badge gold' }, `Code: ${c.company_code}`) : null)),
+    h('div', { class: 'card-top' }, h('h3', {}, c.name), h('div', { style: 'display:flex;gap:6px;align-items:center;' }, c.company_code ? h('span', { class: 'badge gold' }, `Code: ${c.company_code}`) : null, c.is_restaurant ? h('span', { class: 'badge gold' }, 'Restaurant') : null)),
     h('dl', { class: 'meta' },
       meta('Company Code', c.company_code ?? '—'),
       meta('Address', [c.address1, c.address2].filter(Boolean).join(', ')),
@@ -445,7 +466,7 @@ async function companiesView(root: HTMLElement) {
       meta('State', c.state ?? ''),
       meta('Shared Ledgers', sharedLabel(c))),
     h('div', { class: 'card-actions' },
-      h('button', { class: 'btn small', type: 'button', onclick: () => companyForm(c) }, 'Edit'),
+      h('button', { class: 'btn small', type: 'button', onclick: () => { api<{ locked: boolean }>(`/companies/${c.id}/type`).then((t) => companyForm(c, t.locked)).catch(fail); } }, 'Edit'),
       h('button', { class: 'btn small', type: 'button', onclick: () => shareLedgersModal(c) }, 'Shared Ledgers'),
       h('button', {
         class: 'btn small', type: 'button', onclick: async (e: Event) => {
@@ -455,6 +476,14 @@ async function companiesView(root: HTMLElement) {
           b.disabled = false;
         },
       }, 'Backup'),
+      c.is_restaurant ? h('button', {
+        class: 'btn small', type: 'button', onclick: async (e: Event) => {
+          const b = e.currentTarget as HTMLButtonElement;
+          b.disabled = true;
+          try { await csvBackup(c); } catch (er) { fail(er); }
+          b.disabled = false;
+        },
+      }, 'Full Backup (CSV)') : null,
       h('button', {
         class: 'btn small', type: 'button', onclick: async () => {
           if (!(await confirmModal('New financial year', `Add the next financial year to ${c.name}?`, 'Add year', false))) return;

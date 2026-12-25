@@ -22,7 +22,49 @@ export const STATE_CODES: [string, string][] = [
   ['35', 'Andaman and Nicobar Islands'], ['36', 'Telangana'], ['37', 'Andhra Pradesh'], ['38', 'Ladakh'],
 ];
 const stateCode = (name: string) => STATE_CODES.find(([, n]) => n && n.toLowerCase() === name.toLowerCase())?.[0] ?? '';
-const stateLabel = (name: string) => { const c = stateCode(name); return c ? `${c}-${name.toUpperCase()}` : name.toUpperCase(); };
+export const stateLabel = (name: string) => {
+  const clean = String(name ?? '').trim();
+  if (!clean) return '';
+  const stripped = clean.replace(/^\d{1,2}\s*[-:]\s*/, '').trim();
+  const c = stateCode(stripped) || clean.match(/^(\d{1,2})(?:\s*[-:]|$)/)?.[1]?.padStart(2, '0') || '';
+  if (c) {
+    const matched = STATE_CODES.find(([code, n]) => n && code === c)?.[1] ?? stripped;
+    return `${c}-${matched.toUpperCase()}`;
+  }
+  return clean.toUpperCase();
+};
+/** Normalises "22-CHHATTISGARH", "Chhattisgarh", "22", "C.G." → canonical uppercase state name. */
+export function normalizeState(value: unknown): string {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  const codeMatch = raw.match(/^(\d{1,2})(?:\s*[-:\s]|$)/);
+  if (codeMatch) {
+    const hit = STATE_CODES.find(([c, n]) => n && Number(c) === Number(codeMatch[1]));
+    if (hit?.[1]) return hit[1].toUpperCase();
+  }
+  const clean = raw.replace(/^\d{1,2}\s*[-:]\s*/, '').replace(/\s+/g, ' ').trim().toUpperCase();
+  const alias: Record<string, string> = { CG: 'CHHATTISGARH', 'C.G.': 'CHHATTISGARH', 'C.G': 'CHHATTISGARH', MP: 'MADHYA PRADESH', 'M.P.': 'MADHYA PRADESH', UP: 'UTTAR PRADESH', 'U.P.': 'UTTAR PRADESH', MH: 'MAHARASHTRA', ODISHA: 'ORISSA' };
+  const mapped = alias[clean] ?? clean;
+  const hit = STATE_CODES.find(([, n]) => n && n.toUpperCase() === mapped);
+  return hit?.[1] ? hit[1].toUpperCase() : mapped;
+}
+/** True when party state is blank or represents the same GST state as the company. */
+export function isSameState(partyState: unknown, companyState: unknown): boolean {
+  const p = normalizeState(partyState);
+  const c = normalizeState(companyState);
+  if (!p || !c) return true;
+  return p === c;
+}
+/** Resolves LOCAL (CGST+SGST) vs CENTRAL (IGST) using ledger GST Heading and normalised state comparison. */
+export function resolveBillType(
+  party: { state?: string; details?: string; gstin?: string } | null | undefined,
+  company: { state?: string; gstin?: string } | null | undefined,
+): 'LOCAL' | 'CENTRAL' {
+  let heading = '';
+  try { heading = String(JSON.parse(party?.details || '{}').gst_heading ?? '').trim().toLowerCase(); } catch { /* ignore */ }
+  if (heading === 'central' || heading === 'import' || heading === 'interstate') return 'CENTRAL';
+  return isSameState(party?.state, company?.state) ? 'LOCAL' : 'CENTRAL';
+}
 /** "22", "22-CHHATTISG…" or "chhat" → "Chhattisgarh". */
 function findState(text: string): string | null {
   const t = text.trim().toLowerCase();

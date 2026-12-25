@@ -1,8 +1,18 @@
 // CREATE LEDGER / MODIFY LEDGER — Authentic MARG ERP Ledger Master screen, UNDER GROUP & Post-Save Menu
 import { api, esc, h, toast, confirmBox, today, fmtDate, openWin } from './ui.ts';
 import { margBar, margConfirm } from './margui.ts';
+import { stateLabel } from './companyform.ts';
 import type { Ledger } from './masters.ts';
 import { creditStatus, creditBadge } from './creditlimit.ts';
+
+async function defaultCompanyState(): Promise<string> {
+  try {
+    const c = await api<{ state?: string }>('/company');
+    return stateLabel(c?.state || 'Chhattisgarh') || '22-CHHATTISGARH';
+  } catch {
+    return '22-CHHATTISGARH';
+  }
+}
 
 interface Group { id: number; name: string; nature: string }
 const coQuery = (l?: unknown) => {
@@ -545,6 +555,7 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
 
     let det: Record<string, string> = {};
     try { det = JSON.parse(cur.details || '{}'); } catch { /* ignore */ }
+    const defState = await defaultCompanyState();
 
     const defDate = fmtDate(today()).replace(/-/g, '/');
 
@@ -609,7 +620,7 @@ export function modifyLedgerScreen(existing: Ledger): Promise<Ledger | null> {
       ledger_category: normCategory(det.ledger_category),
       color: det.color ?? 'NORMAL',
       state_on: det.state_on ?? 'Yes',
-      state: cur.state || det.state || '22-CHHATTISGARH',
+      state: cur.state || det.state || defState,
       country_on: det.country_on ?? 'Yes',
       country: det.country ?? 'INDIA',
       ledger_type: cur.gstin ? (det.ledger_type ?? 'REGISTERED') : (det.ledger_type && det.ledger_type !== 'REGISTERED' ? det.ledger_type : 'UNREGISTERED'),
@@ -1269,6 +1280,7 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
 
     let det: Record<string, string> = {};
     try { det = JSON.parse(cur.details || '{}'); } catch { /* ignore */ }
+    const defState = await defaultCompanyState();
 
     const defDate = fmtDate(today()).replace(/-/g, '/');
 
@@ -1329,7 +1341,7 @@ export function deleteLedgerScreen(existing: Ledger): Promise<boolean> {
       ledger_category: normCategory(det.ledger_category),
       color: det.color ?? 'NORMAL',
       state_on: det.state_on ?? 'Yes',
-      state: cur.state || det.state || '22-CHHATTISGARH',
+      state: cur.state || det.state || defState,
       country_on: det.country_on ?? 'Yes',
       country: det.country ?? 'INDIA',
       ledger_type: cur.gstin ? (det.ledger_type ?? 'REGISTERED') : (det.ledger_type && det.ledger_type !== 'REGISTERED' ? det.ledger_type : 'UNREGISTERED'),
@@ -1739,6 +1751,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
 
     let det: Record<string, string> = {};
     try { det = JSON.parse(existing?.details || '{}'); } catch { /* start empty */ }
+    const defState = await defaultCompanyState();
 
     const defDate = fmtDate(today()).replace(/-/g, '/');
 
@@ -1801,7 +1814,7 @@ export function ledgerScreen(existing?: Partial<Ledger> & { details?: string }, 
       ledger_category: normCategory(det.ledger_category),
       color: det.color ?? 'NORMAL',
       state_on: det.state_on ?? 'Yes',
-      state: existing?.state || det.state || '22-CHHATTISGARH',
+      state: existing?.state || det.state || defState,
       country_on: det.country_on ?? 'Yes',
       country: det.country ?? 'INDIA',
       credit_limit: existing?.credit_limit != null ? String(existing.credit_limit) : '0',
