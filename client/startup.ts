@@ -8,8 +8,12 @@ import { setSession, token, isSuper, type Session } from './session.ts';
 import { downloadCsv, addExportToMargBar, downloadFromServer } from './export.ts';
 
 export type User = Session;
-export interface Company { id: number; name: string; station: string; address1: string; address2: string; gstin: string; state: string; company_code?: string; details?: string }
+export interface Company { id: number; name: string; station: string; address1: string; address2: string; gstin: string; state: string; company_code?: string; details?: string; is_restaurant?: number | boolean }
 interface Year { id: number; code: string; fy_start: string; fy_end: string; backup_upto: string | null; freez_upto: string | null }
+
+// Temporarily hide restaurant companies from the UI until the module is completed.
+const HIDE_RESTAURANT_COMPANIES = true;
+const visibleCompanies = (list: Company[]) => (HIDE_RESTAURANT_COMPANIES ? list.filter((c) => !c.is_restaurant) : list);
 
 let booting = false;
 /** True while the start-up screens are up: the main menu and hotkeys stay off. */
@@ -49,7 +53,7 @@ export async function boot(): Promise<User> {
       u = me;
       setSession(me);
       if (me.company_id && me.year_id) {
-        const comps = await api<Company[]>('/companies').catch(() => []);
+        const comps = visibleCompanies(await api<Company[]>('/companies').catch(() => []));
         const found = comps.find((c) => c.id === me.company_id);
         if (found) {
           open = { company: found, yearId: me.year_id };
@@ -66,7 +70,7 @@ export async function boot(): Promise<User> {
     u = await login();
   }
   if (!open) {
-    const comps = await api<Company[]>('/companies').catch(() => []);
+    const comps = visibleCompanies(await api<Company[]>('/companies').catch(() => []));
     if (comps.length === 1) {
       const c = comps[0];
       await api('/session/company', { method: 'POST', body: { id: c.id } });
@@ -90,7 +94,7 @@ export async function boot(): Promise<User> {
 
 /** F1 — back to LIST OF COMPANIES from the main screen. Resolves true if another company/year was opened. */
 export async function changeCompany(): Promise<boolean> {
-  const comps = await api<Company[]>('/companies').catch(() => []);
+  const comps = visibleCompanies(await api<Company[]>('/companies').catch(() => []));
   if (comps.length <= 1) {
     toast(comps.length === 1 ? `You are restricted to ${comps[0].name} only` : 'No company available', true);
     return false;
@@ -204,7 +208,7 @@ export function login(): Promise<User> {
 // ------------------------------------------------------------------ LIST OF COMPANIES
 function companyList(startId: number | undefined, required: boolean): Promise<Company | null> {
   return new Promise(async (resolve) => {
-    let rows = await api<Company[]>('/companies');
+    let rows = visibleCompanies(await api<Company[]>('/companies'));
     const w = openWin('LIST OF COMPANIES', 'full');
     w.el.classList.add('marg', 'marg-companies');
     w.setFoot('');
@@ -265,7 +269,7 @@ function companyList(startId: number | undefined, required: boolean): Promise<Co
     let done = false;
     const finish = (v: Company | null) => { if (done || (v && !v.id)) return; done = true; w.close(); resolve(v); };
     const reload = async (id?: number) => {
-      rows = await api<Company[]>('/companies');
+      rows = visibleCompanies(await api<Company[]>('/companies'));
       sel = Math.max(0, rows.findIndex((r) => r.id === id));
       draw();
       input.focus();

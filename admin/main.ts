@@ -428,9 +428,13 @@ async function csvBackup(c: Company) {
   toast(`Downloaded: ${a.download}`);
 }
 
+// Temporarily hide restaurant companies from the UI until the module is completed.
+const HIDE_RESTAURANT_COMPANIES = true;
+
 async function companiesView(root: HTMLElement) {
   root.replaceChildren(pageHead('Companies', 'Each company keeps its own ledgers, items and bills.', addBtn('New company', () => companyForm())), loading());
-  const [list, deleted] = await Promise.all([api<Company[]>('/companies'), api<DeletedCompanyRow[]>('/companies/deleted')]);
+  const [rawList, deleted] = await Promise.all([api<Company[]>('/companies'), api<DeletedCompanyRow[]>('/companies/deleted')]);
+  const list = HIDE_RESTAURANT_COMPANIES ? rawList.filter((c) => !c.is_restaurant) : rawList;
 
   const search = h('input', { type: 'search', class: 'search', placeholder: 'Search by name, company code, state or GSTIN', 'aria-label': 'Search companies' });
   const grid = h('div', { class: 'cards' });
