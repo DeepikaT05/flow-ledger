@@ -958,7 +958,7 @@ export const MENU: MenuItem[] = [
       { label: 'Creditors Ledgers', hot: 'r', action: 'ledger.list:Sundry Creditors' },
       '-',
       { label: 'Purchase Register', hot: 'P', action: 'report.book:PURCHASE' },
-      { label: 'Sale Register', hot: 'S', action: 'report.book:SALE,COUNTER_SALE' },
+      { label: 'Sale Register', hot: 'S', action: 'report.salebook' },
       { label: 'Duties & Taxes', hot: 'T', action: 'ledger.list:Duties & Taxes' },
       {
         label: 'Analytical Summaries', hot: 'n', bold: true, children: [
@@ -1182,7 +1182,7 @@ export const MENU: MenuItem[] = [
       '-',
       {
         label: 'Tax Registers & Summaries', hot: 'a', children: [
-          { label: 'Sales Register', hot: 'S', action: 'report.book:SALE,COUNTER_SALE' },
+          { label: 'Sales Register', hot: 'S', action: 'report.salebook' },
           { label: 'Sales Summary', hot: 'a' },
           { label: 'Purchase Register', hot: 'P', action: 'report.book:PURCHASE' },
           { label: 'Purchase Summary', hot: 'u' },
@@ -1511,8 +1511,8 @@ export const MENU: MenuItem[] = [
     label: 'Reports', hot: 'R', children: [
       {
         label: 'Sale Analysis', hot: 'S', children: [
-          { label: 'Consolidated Sale Book', hot: 'C', action: 'report.book:SALE,COUNTER_SALE' },
-          { label: 'Sale Book', hot: 'S', action: 'report.book:SALE' },
+          { label: 'Consolidated Sale Book', hot: 'C', action: 'report.salebook' },
+          { label: 'Sale Book', hot: 'S', action: 'report.salebook' },
           { label: 'Sale Return Book', hot: 'R', action: 'report.book:SALE_RETURN' },
           '-',
           {
@@ -2238,7 +2238,7 @@ export const QUICK: { label: string; action: string }[] = [
   { label: 'Stock Status', action: 'report.stock' },
   { label: 'Stock & Sales Analysis', action: 'report.itemsale' },
   { label: 'Re-Order', action: 'report.reorder' },
-  { label: 'Sales Book', action: 'report.book:SALE,COUNTER_SALE' },
+  { label: 'Sales Book', action: 'report.salebook' },
   { label: 'Dispatch Summary', action: 'report.book:SALE' },
   { label: 'Bill Taging', action: 'report.outstanding:receivable' },
   { label: 'Daily Analysis (MIS)', action: 'report.mis' },

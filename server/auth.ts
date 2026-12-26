@@ -188,6 +188,7 @@ function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { d
 
   if (/^\/bills/.test(p)) {
     if (p === '/bills/next-no') return { need: [[billCreatePerm(String(req.query.type))]] };
+    if (/^\/bills\/\d+\/print$/.test(p) && m === 'POST') return { need: [[...ANY_BILL, 'books.registers', 'books.daybook', 'books.ledger']] };
     if (m === 'GET') return { need: [[...ANY_BILL, 'books.registers', 'books.ledger']] };
     if (m === 'POST') return { need: [[billCreatePerm(b.type)]], backdate: { date: b.date, pastOk: PAST_DATE_OK.has(b.type) } };
     const cur = billTypeOf(id);
@@ -216,7 +217,7 @@ function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { d
       outstanding: ['reports.outstanding'],
       stock: ['reports.stock'], reorder: ['reports.stock'], 'batch-stock': ['reports.stock'],
       'jewel-stock-valuation': ['reports.stock'],
-      daybook: ['books.daybook'], 'day-book': ['books.daybook'], 'day-book-tformat': ['books.daybook'], 'sale-book': ['books.registers'],
+      daybook: ['books.daybook'], 'day-book': ['books.daybook'], 'day-book-tformat': ['books.daybook'], 'sale-book': [...ANY_BILL, 'books.registers', 'books.daybook', 'books.ledger'],
       'gross-profit': ['reports.profit'],
       mis: ['reports.daily'], 'mode-of-payment': ['reports.daily'], 'item-sale': ['reports.daily'],
       'item-sale-detail': ['reports.daily', 'books.registers'], 'party-sale-detail': ['reports.daily', 'books.registers'],

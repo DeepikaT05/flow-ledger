@@ -573,8 +573,14 @@ async function saleBookScreen(saleFilter: SaleModifyFilter) {
     if (billNoFilter) qs.set('billNo', billNoFilter);
     if (minAmt) qs.set('minAmt', minAmt);
     if (maxAmt) qs.set('maxAmt', maxAmt);
-    allRows = await api<Row[]>(`/reports/sale-book?${qs.toString()}`);
-    applyFind();
+    try {
+      allRows = await api<Row[]>(`/reports/sale-book?${qs.toString()}`);
+      applyFind();
+    } catch (e) {
+      toast((e as Error).message || 'Could not load Sale Book', true);
+      allRows = [];
+      applyFind();
+    }
   }
 
   async function printFlow() {

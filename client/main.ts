@@ -45,7 +45,7 @@ const ACTIONS: Record<string, (arg?: string) => unknown> = {
   'report.cashbank': () => R.cashBankBook(),
   'report.daybook': () => bookScreen('DAY'),
   'report.salebook': () => bookScreen('SALE'),
-  'report.book': (t) => R.billBook(t!),
+  'report.book': (t) => (t === 'SALE' || t === 'SALE,COUNTER_SALE' ? bookScreen('SALE') : R.billBook(t!)),
   'report.tb': () => R.trialBalance(),
   'report.pl': () => R.profitLoss(),
   'report.bs': () => R.balanceSheet(),
