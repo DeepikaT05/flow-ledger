@@ -78,6 +78,24 @@ CREATE TABLE IF NOT EXISTS restaurant_bill_lines (
   kot_id INTEGER NOT NULL REFERENCES kots(id), item_id INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_rbl_bill ON restaurant_bill_lines(bill_id);
+-- QR menu: how an item shows on it (no row = shown, not sold out).
+CREATE TABLE IF NOT EXISTS qr_items (
+  item_id INTEGER PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+  hidden INTEGER NOT NULL DEFAULT 0, sold_out INTEGER NOT NULL DEFAULT 0,
+  food TEXT NOT NULL DEFAULT '' CHECK (food IN ('','VEG','EGG','NON-VEG')), about TEXT NOT NULL DEFAULT ''
+);
+-- What guests sent from the QR menu. An accepted order becomes a normal KOT (kot_id).
+CREATE TABLE IF NOT EXISTS qr_orders (
+  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE,   -- made by the phone, so a repeated tap never orders twice
+  kind TEXT NOT NULL DEFAULT 'ORDER' CHECK (kind IN ('ORDER','WAITER','BILL')),
+  table_id INTEGER NOT NULL REFERENCES restaurant_tables(id), guest TEXT NOT NULL,
+  cust_name TEXT NOT NULL DEFAULT '', cust_mobile TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+  lines TEXT NOT NULL DEFAULT '[]', total REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','accepted','rejected')),
+  kot_id INTEGER, reason TEXT NOT NULL DEFAULT '', handled_by TEXT NOT NULL DEFAULT '', handled_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS ix_qr_orders ON qr_orders(status, table_id);
 CREATE TABLE IF NOT EXISTS restaurant_settings (name TEXT PRIMARY KEY, val TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS restaurant_setting_log (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, old_val TEXT NOT NULL, new_val TEXT NOT NULL,
@@ -90,6 +108,15 @@ CREATE TRIGGER IF NOT EXISTS kots_unbill BEFORE DELETE ON bills BEGIN
 END;
 `;
 
+/** Columns added after the first version: [table, column, definition]. */
+const ADDED: [string, string, string][] = [
+  ['kots', 'note', "TEXT NOT NULL DEFAULT ''"],                    // the guest's words to the kitchen
+  ['kots', 'cancel_reason', "TEXT NOT NULL DEFAULT ''"],
+  ['waiters', 'commission', 'REAL NOT NULL DEFAULT 0'],            // % of the taxable sale
+  ['restaurant_tables', 'charge_pct', 'REAL NOT NULL DEFAULT 0'],  // extra on every rate of this table; minus = less
+  ['restaurant_tables', 'qr_token', 'TEXT'],
+];
+
 export const DEFAULT_SETTINGS: Record<string, string> = {
   table_prefix: 'TABLE NO.',
   setup_done: 'N',
@@ -98,6 +125,10 @@ export const DEFAULT_SETTINGS: Record<string, string> = {
   touch_layout: '',
   touch_group: 'N',
   virtual_keyboard: 'N',
+  ask_waiter: 'Y',
+  load_kots: 'A',
+  kot_required: 'N',
+  qr_welcome: 'Welcome! Choose what you like from the menu.',
   terms: '1.Goods once sold not be taken back & no cash Refund.\n2.Goods may be exchanged with in week only on the presentation of Cash Memo (timing :13pm to 4pm).\n3.no Gurantee for Colours & Pillings.',
   thanks: '!!! Thanks !!! Visit Again !!!',
 };
@@ -111,6 +142,9 @@ const SEED_LEDGERS: [string, string][] = [
 /** Restaurant tables, payment-mode ledgers and settings. Safe to run on every open. */
 export function initRestaurant(d: DatabaseSync) {
   d.exec(RESTAURANT_SCHEMA);
+  for (const [table, col, def] of ADDED) {
+    if (!(d.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === col)) d.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+  }
   const ins = d.prepare('INSERT OR IGNORE INTO restaurant_settings (name,val) VALUES (?,?)');
   for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) ins.run(k, v);
   if (d.prepare("SELECT 1 FROM restaurant_settings WHERE name='seeded'").get()) return;

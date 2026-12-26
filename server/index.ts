@@ -4,7 +4,8 @@ import { mkdirSync } from 'node:fs';
 import type { SQLInputValue } from 'node:sqlite';
 import { db, sysDb, tx, sysLedger, SYS, dataDir, companyRow, companyDb, currentFy, hashPassword, generateUniqueCompanyCode, previewNextLedgerCodes, createLedgerAtomic, migrateCompanyAndLedgerCodes, activeCompanyId, nextCompanyId, deleteCompany, restoreCompany, type Row } from './db.ts';
 import { registerTagPrint } from './tagprint.ts';
-import { registerRestaurantRoutes } from './restaurant.ts';
+import { registerRestaurantRoutes, billNeedsKot, isRestaurant } from './restaurant.ts';
+import { registerQrRoutes } from './qrmenu.ts';
 import { initRestaurant, hasVouchers, RESTAURANT_BUSINESS, RESTAURANT_STYLE } from './restaurantDb.ts';
 import { companyZip, allCompaniesZip } from './exportzip.ts';
 import type { CompanyRow } from './db.ts';
@@ -1203,6 +1204,7 @@ app.put('/api/items/:id/rates', h((req) => tx(() => {
 })));
 app.delete('/api/items/:id', h((req) => {
   if (db.prepare('SELECT 1 FROM bill_items WHERE item_id=? LIMIT 1').get(req.params.id)) throw new Error('Item has transactions, cannot delete');
+  if (isRestaurant(authOf(req).companyId) && db.prepare('SELECT 1 FROM kot_items WHERE item_id=? LIMIT 1').get(req.params.id)) throw new Error('Item is used in KOTs, cannot delete');
   db.prepare('DELETE FROM items WHERE id=?').run(req.params.id);
   return { ok: true };
 }));
@@ -1563,6 +1565,7 @@ function withAutoMr(req: Request) {
 }
 app.post('/api/bills', h((req) => {
   const b = withAutoMr(req);
+  if (billNeedsKot(authOf(req).companyId, b.type)) throw new Error('Bills are not allowed without KOT — use Bill Conversion (Control Room → KOT & Bill)');
   b.created_by_name = b.created_by_name || String(authOf(req).name || '');
   return saveBill(b);
 }));
@@ -3316,6 +3319,7 @@ app.get('/api/reports/gstr1', h((req) => {
 
 // ---------------------------------------------------------------- restaurant companies only (see restaurant.ts)
 registerRestaurantRoutes(app, { h, saveBill, computeBill, nextBillNo: () => nextNo('bills', 'SALE', BILL_PREFIX.SALE), stockSql: STOCK_SQL });
+registerQrRoutes(app, h);
 app.get('/api/companies/:id/type', h((req) => {
   const c = companyRow(req.params.id);
   if (!c || !authOf(req).isSuper) throw new Error('Company not found');

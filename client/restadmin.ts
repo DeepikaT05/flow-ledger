@@ -16,15 +16,16 @@ export async function addTables(): Promise<void> {
 export async function tableMaster(): Promise<void> {
   const load = () => rest<RTable[]>('/tables');
   await popList<RTable>({
-    title: 'TABLE MASTER', rows: await load(), search: (t) => `${t.code} ${t.name}`, width: '860px',
-    cols: [{ title: 'CODE', get: (t) => t.code, width: '14%' }, { title: 'NAME', get: (t) => t.name, width: '40%' }, { title: 'KOT', get: (t) => t.kots || '-', num: true, width: '12%' }, { title: 'AMOUNT', get: (t) => f2(t.amount), num: true, width: '18%' }, { title: 'STATUS', get: (t) => (t.active ? 'OPEN' : 'REMOVED'), width: '16%' }],
+    title: 'TABLE MASTER', rows: await load(), search: (t) => `${t.code} ${t.name}`, width: '940px',
+    cols: [{ title: 'CODE', get: (t) => t.code, width: '14%' }, { title: 'NAME', get: (t) => t.name, width: '32%' }, { title: 'EXTRA %', get: (t) => t.charge_pct || '-', num: true, width: '12%' }, { title: 'KOT', get: (t) => t.kots || '-', num: true, width: '10%' }, { title: 'AMOUNT', get: (t) => f2(t.amount), num: true, width: '16%' }, { title: 'STATUS', get: (t) => (t.active ? 'OPEN' : 'REMOVED'), width: '16%' }],
     rowCls: (t) => (t.active ? '' : 'due'),
-    foot: '<span><b>F2</b>-New</span><span><b>F3</b>-Rename</span><span><b>Del</b>-Remove</span><span><b>F6</b>-Bring Back</span><span><b>Esc</b>-Exit</span>',
+    foot: '<span><b>F2</b>-New</span><span><b>F3</b>-Modify</span><span><b>Del</b>-Remove</span><span><b>F6</b>-Bring Back</span><span><b>Esc</b>-Exit</span>',
     onKey: (k, t, pop) => {
       const again = async () => { pop.setRows(await load()); changed(); };
       if (k === 'F2') { addTables().then(again).catch(fail); return true; }
       if ((k === 'F3' || k === 'Enter') && t) {
-        fieldsPop('RENAME TABLE', [{ name: 'code', label: 'Code', value: t.code, width: '90px' }, { name: 'name', label: 'Name', value: t.name, width: '300px' }], { width: '480px' })
+        fieldsPop('MODIFY TABLE', [{ name: 'code', label: 'Code', value: t.code, width: '90px' }, { name: 'name', label: 'Name', value: t.name, width: '300px' }, { name: 'charge_pct', label: 'Extra Charge %', value: String(t.charge_pct || 0), num: true, signed: true, width: '90px' }],
+          { width: '520px', foot: '<span>Extra Charge : + adds on every rate of this table, - gives less</span><span><b>Enter</b>-Next</span>' })
           .then(async (v) => { if (v) { await rest(`/tables/${t.id}`, 'PUT', v); await again(); } }).catch(fail);
         return true;
       }
@@ -40,16 +41,25 @@ export async function tableMaster(): Promise<void> {
 export async function waiterMaster(): Promise<void> {
   const load = () => rest<Waiter[]>('/waiters');
   await popList<Waiter>({
-    title: 'WAITER MASTER', rows: await load(), search: (w) => w.name, width: '560px', cols: [{ title: 'NAME', get: (w) => w.name }],
-    foot: '<span><b>F2</b>-New</span><span><b>F3</b>-Modify</span><span><b>Del</b>-Delete</span><span><b>Esc</b>-Exit</span>',
+    title: 'WAITER MASTER', rows: await load(), search: (w) => w.name, width: '560px', cols: [{ title: 'NAME', get: (w) => w.name, width: '70%' }, { title: 'COMMISSION %', get: (w) => (w.commission ? f2(w.commission) : '-'), num: true, width: '30%' }],
+    foot: '<span><b>F2</b>-New</span><span><b>F3</b>-Modify</span><span><b>F6</b>-Merge</span><span><b>Del</b>-Delete</span><span><b>Esc</b>-Exit</span>',
     onKey: (k, w, pop) => {
       const again = async () => pop.setRows(await load());
       if (k === 'F2') { newWaiter().then(again).catch(fail); return true; }
       if ((k === 'F3' || k === 'Enter') && w) { newWaiter(w).then(again).catch(fail); return true; }
+      if (k === 'F6' && w) { mergeWaiter(w).then(again).catch(fail); return true; }
       if (k === 'Delete' && w) { margConfirm(`Delete ${w.name} ?`, false).then(async (y) => { if (y) { await rest(`/waiters/${w.id}`, 'DELETE'); await again(); } }).catch(fail); return true; }
       return false;
     },
   });
+}
+
+/** Merge Accounts Masters → Waiter: all KOTs and bills of one waiter go to another. */
+async function mergeWaiter(w: Waiter): Promise<void> {
+  const to = await popList<Waiter>({ title: `MERGE ${w.name} WITH`, rows: (await rest<Waiter[]>('/waiters')).filter((x) => x.id !== w.id), search: (x) => x.name, width: '480px', cols: [{ title: 'NAME', get: (x) => x.name }], foot: '<span><b>Enter</b>-Select</span><span><b>Esc</b>-Exit</span>' });
+  if (!to || !(await margConfirm(`Move all KOTs and bills of ${w.name} to ${to.name} and remove ${w.name} ?`, false))) return;
+  const r = await rest<{ kots: number; bills: number }>(`/waiters/${w.id}/merge`, 'POST', { to: to.id });
+  toast(`${r.kots} KOTs and ${r.bills} bills moved to ${to.name}`);
 }
 
 // ------------------------------------------------------------------ Control Room
@@ -59,6 +69,10 @@ const SETS: { name: string; label: string; opts?: string[]; group: string }[] = 
   { group: 'TOUCH BILLING', name: 'touch_billing', label: 'Touch/Mouse Click item billing, Show screen Y-Item', opts: ['N', 'Y'] },
   { group: 'TOUCH BILLING', name: 'touch_items', label: 'No. of Items in Screen 1-40 ( 5*8) 2-18 (3*6)', opts: ['1', '2'] },
   { group: 'TOUCH BILLING', name: 'virtual_keyboard', label: 'Touch : Virtual Keyboard on screen', opts: ['N', 'Y'] },
+  { group: 'KOT & BILL', name: 'ask_waiter', label: 'Ask Waiter in KOT', opts: ['Y', 'N'] },
+  { group: 'KOT & BILL', name: 'load_kots', label: 'Load Pending Challans in Bill  A-Automatic  S-Selection', opts: ['A', 'S'] },
+  { group: 'KOT & BILL', name: 'kot_required', label: 'Bills Not Allowed Without Challan/Kot', opts: ['N', 'Y'] },
+  { group: 'QR MENU', name: 'qr_welcome', label: 'Welcome line on the QR menu' },
   { group: 'BILL & KOT FORMAT', name: 'terms', label: 'Invoice Terms & Conditions' },
   { group: 'BILL & KOT FORMAT', name: 'thanks', label: 'Last line of bill (Thanks)' },
   { group: 'TABLES', name: 'table_prefix', label: 'Name for new tables' },
@@ -73,12 +87,14 @@ export async function controlRoom(): Promise<void> {
     { k: 'E', t: 'WAITERS', d: 'Waiter Master' },
     { k: 'F', t: 'CHANGE TOUCH', d: 'Arrange the touch item buttons again' },
     { k: 'G', t: 'FULL BACKUP (CSV)', d: 'One ZIP with a CSV of every table' },
+    { k: 'H', t: 'KOT & BILL', d: 'Ask Waiter, Load Pending Challans (Automatic / Selection), Bills Not Allowed Without Kot' },
+    { k: 'I', t: 'QR MENU', d: 'Welcome line. Who may order from the QR menu is set by SuperAdmin' },
   ];
   for (;;) {
     const r = await popList({ title: 'CONTROL ROOM', rows, search: (x) => `${x.t} ${x.d}`, findLabel: 'Search ? >>', width: '760px', showHeader: false, cols: [{ title: '', get: (x) => x.k, width: '8%' }, { title: '', get: (x) => x.t, width: '92%' }], detail: (x) => (x ? `<div style="grid-column:1/-1"><b>${esc(x.d)}</b></div>` : ''), foot: '<span><b>Enter</b>-Open</span><span><b>?</b>-Search (TOUCH)</span><span><b>Esc</b>-Exit</span>' });
     if (!r) return;
     try {
-      if (r.k === 'A' || r.k === 'B') await settingsScreen(r.t);
+      if (['A', 'B', 'H', 'I'].includes(r.k)) await settingsScreen(r.t);
       if (r.k === 'C') await (await import('./masters.ts')).companyForm();
       if (r.k === 'D') await tableMaster();
       if (r.k === 'E') await waiterMaster();
@@ -164,17 +180,23 @@ const N = (t: string, k: string): RCol => ({ t, k, num: true }), I = (t: string,
 const SALES = [I('BILLS', 'bills'), N('TAXABLE', 'taxable'), N('TAX', 'tax'), N('NET SALE', 'net')];
 const KOT_COLS = [T('KOT', 'kot_no'), D('DATE', 'date'), H('TIME', 'created_at'), T('TABLE', 'table_name'), T('WAITER', 'waiter'), T('USER', 'user_name'), T('STATUS', 'status'), T('BILL NO', 'bill_no'), N('TAXABLE', 'taxable'), N('SGST', 'sgst'), N('CGST', 'cgst'), N('AMOUNT', 'total')];
 const REPORTS: Record<string, { title: string; cols: RCol[]; open?: (r: R, rows: R[]) => Promise<void>; dates?: false }> = {
-  'waiter-sales': { title: 'WAITER WISE SALE', cols: [T('WAITER', 'waiter'), ...SALES] },
+  'waiter-sales': { title: 'WAITER WISE SALE', cols: [T('WAITER', 'waiter'), ...SALES, N('COMM %', 'comm_pct'), N('COMMISSION', 'commission')] },
+  'waiter-collection': { title: 'WAITER COLLECTION', cols: [T('WAITER', 'waiter'), T('MODE OF PAYMENT', 'mode'), I('BILLS', 'bills'), N('AMOUNT', 'amount')] },
+  'waiter-bills': { title: 'WAITER BILL WISE COLLECTION', cols: [T('WAITER', 'waiter'), T('BILL NO', 'no'), D('DATE', 'date'), H('TIME', 'created_at'), T('TABLE', 'table_name'), N('BILL AMT', 'net'), N('RECEIVED', 'received'), N('PENDING', 'balance')], open: async (r) => (await import('./restbill.ts')).reprintBill(r.id) },
+  'waiter-category': { title: 'WAITER GROUP WISE SALE', cols: [T('WAITER', 'waiter'), T('GROUP', 'category'), N('QTY', 'qty'), N('SALE', 'sale'), N('RETURN', 'ret'), N('NET SALE', 'net')] },
+  'waiter-returns': { title: 'WAITER SALE RETURN', cols: [T('WAITER', 'waiter'), T('NO.', 'no'), D('DATE', 'date'), T('PARTY', 'party'), N('TAXABLE', 'taxable'), N('TAX', 'tax'), N('AMOUNT', 'net')] },
+  'waiter-profit': { title: 'WAITER GROSS PROFIT', cols: [T('WAITER', 'waiter'), I('BILLS', 'bills'), N('SALE', 'sale'), N('COST', 'cost'), N('PROFIT', 'profit'), N('PROFIT %', 'pct')] },
+  'qr-orders': { title: 'QR ORDER REGISTER', cols: [D('DATE', 'created_at'), H('TIME', 'created_at'), T('TYPE', 'kind'), T('TABLE', 'table_name'), T('CUSTOMER', 'cust_name'), T('MOBILE', 'cust_mobile'), T('NOTE', 'note'), T('STATUS', 'status'), T('REMARK', 'reason'), T('BY', 'handled_by'), T('KOT', 'kot_no'), N('AMOUNT', 'total')], open: async (r) => { if (r.kot_id) await kotView([r.kot_id], 0); else toast('No KOT was made from this order'); } },
   'table-sales': { title: 'TABLE WISE SALE', cols: [T('CODE', 'code'), T('TABLE', 'name'), ...SALES] },
   'kot-register': { title: 'KOT REGISTER', cols: KOT_COLS, open: (r, rows) => kotView(rows.map((x) => x.id), rows.indexOf(r)) },
   'kitchen-pending': { title: 'KITCHEN PENDING LIST', cols: [...KOT_COLS.filter((c) => c.k !== 'bill_no' && c.k !== 'status')], open: (r, rows) => kotView(rows.map((x) => x.id), rows.indexOf(r)), dates: false },
-  amendments: { title: 'KOT AMENDMENTS', cols: [D('DATE', 'at'), H('TIME', 'at'), T('KOT', 'kot_no'), T('TABLE', 'table_name'), T('ACTION', 'action'), T('USER', 'user_name'), T('COMPUTER', 'machine'), N('DIFFERENCE', 'diff_amount')], open: (r) => kotView([r.kot_id], 0) },
+  amendments: { title: 'KOT AMENDMENTS', cols: [D('DATE', 'at'), H('TIME', 'at'), T('KOT', 'kot_no'), T('TABLE', 'table_name'), T('ACTION', 'action'), T('REMARK', 'reason'), T('USER', 'user_name'), T('COMPUTER', 'machine'), N('DIFFERENCE', 'diff_amount')], open: (r) => kotView([r.kot_id], 0) },
   transfers: { title: 'KOT TRANSFER REGISTER', cols: [D('DATE', 'at'), H('TIME', 'at'), T('FROM', 'from_table'), T('TO', 'to_table'), T('KOT NO.', 'kot_nos'), T('USER', 'user_name'), T('COMPUTER', 'machine'), N('AMOUNT', 'amount')] },
   'bill-audit': { title: 'BILL AUDIT', cols: [T('BILL NO', 'no'), D('DATE', 'date'), H('TIME', 'created_at'), T('PARTY', 'party'), T('WAITER', 'waiter'), T('REMARK', 'bill_remark'), T('USER', 'user_name'), N('TAXABLE', 'taxable'), N('TAX', 'tax'), N('BILL AMT', 'net'), N('RECEIVED', 'received'), N('BALANCE', 'balance')], open: async (r) => (await import('./restbill.ts')).reprintBill(r.id) },
 };
 export async function report(name: string): Promise<void> {
   const def = REPORTS[name];
-  let from = name === 'bill-audit' || name === 'kot-register' ? today() : fyStart(), to = today(), show = 'ALL';
+  let from = ['bill-audit', 'kot-register', 'qr-orders'].includes(name) ? today() : fyStart(), to = today(), show = 'ALL';
   const ask = async () => {
     if (def.dates === false) return true;
     const v = await fieldsPop(def.title, [{ name: 'from', label: 'FROM DATE', value: dmy(from), date: true }, { name: 'to', label: 'TO DATE', value: dmy(to), date: true }, ...(name === 'bill-audit' ? [{ name: 'show', label: 'SHOW BILLS', options: ['ALL', 'URGENT', 'IMPORTANT', 'BY HAND', 'NOT PAID'], value: show }] : [])],
@@ -185,7 +207,7 @@ export async function report(name: string): Promise<void> {
   };
   if (!(await ask())) return;
   const load = async () => {
-    const r = (await rest<R[]>(`/reports/${name}${def.dates === false ? '' : `?from=${from}&to=${to}`}`)).map((x) => (name === 'bill-audit' ? { ...x, balance: r2(Math.max(0, x.net - x.received)) } : x)) as R[];
+    const r = (await rest<R[]>(`/reports/${name}${def.dates === false ? '' : `?from=${from}&to=${to}`}`)).map((x) => (name === 'bill-audit' || name === 'waiter-bills' ? { ...x, balance: r2(Math.max(0, x.net - x.received)) } : x)) as R[];
     return show === 'ALL' ? r : show === 'NOT PAID' ? r.filter((x) => x.balance > 0) : r.filter((x) => String(x.bill_remark ?? '').toUpperCase().includes(show));
   };
   await tableWin(def.title, def.cols, load, {

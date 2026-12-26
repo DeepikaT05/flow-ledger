@@ -231,6 +231,8 @@ function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { d
 }
 
 const PUBLIC = new Set(['POST /login', 'GET /login/users', 'GET /licence']);
+/** The guests' QR menu has no login: qrmenu.ts checks the QR code itself and what SuperAdmin allows for it. */
+const QR_PUBLIC = /^\/qr\/\d+-[0-9a-f]+(\/[a-z]+)?$/;
 /** Calls that work before a company is open. Everything else reads the company's file. */
 const NO_COMPANY = /^\/(me|logout|perms|roles|users|companies|session|admin)(\/|$)/;
 
@@ -277,6 +279,7 @@ const isPlainPath = (p: string) => SCAN_PATH.test(p) || !/[A-Z%]|\/\/|.\/$/.test
 export function authMiddleware(req: Request, res: Response, next: NextFunction) {
   if (!isPlainPath(req.path)) { res.status(404).json({ error: 'Not found' }); return; }
   if (PUBLIC.has(`${req.method} ${req.path}`)) return next();
+  if (QR_PUBLIC.test(req.path)) return next();
   const token = (req.headers.authorization ?? '').replace(/^Bearer /, '');
   let s = sessions.get(token);
   if (!s && token) {

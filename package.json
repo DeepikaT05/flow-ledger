@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "npm run build:erp && npm run build:admin",
+    "build": "npm run build:erp && npm run build:qr && npm run build:admin",
     "build:erp": "esbuild client/main.ts --bundle --outfile=public/app.js --target=es2020 --sourcemap",
+    "build:qr": "esbuild client/qrguest.ts --bundle --minify --outfile=public/qrmenu.js --target=es2020",
     "build:admin": "esbuild admin/main.ts --bundle --outfile=admin-public/admin.js --target=es2020 --sourcemap",
     "dev": "npm run build && tsx server/index.ts",
     "start": "npm run build && tsx server/index.ts",

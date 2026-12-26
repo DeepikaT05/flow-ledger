@@ -9,7 +9,7 @@ import {
 } from './restcommon.ts';
 import { company } from './restaurant.ts';
 
-export interface KotSettings { touch_billing: string; touch_items: string; virtual_keyboard: string; terms: string; thanks: string }
+export interface KotSettings { ask_waiter: string; touch_billing: string; touch_items: string; virtual_keyboard: string; terms: string; thanks: string }
 const blank = (): ERow => ({ name: '', qty: 0, rate: 0, gst: 0, mrp: 0 });
 
 // ------------------------------------------------------------------ pickers
@@ -29,7 +29,7 @@ export async function pickWaiter(last: number | null): Promise<Waiter | null> {
   });
 }
 export async function newWaiter(cur?: Waiter): Promise<boolean> {
-  const v = await fieldsPop('WAITER', [{ name: 'name', label: 'Name', value: cur?.name ?? '', width: '320px' }], { check: (x) => (x.name ? undefined : 'Waiter name is required') });
+  const v = await fieldsPop('WAITER', [{ name: 'name', label: 'Name', value: cur?.name ?? '', width: '320px' }, { name: 'commission', label: 'Commission %', value: String(cur?.commission || 0), num: true, width: '80px' }], { check: (x) => (x.name ? undefined : 'Waiter name is required') });
   if (!v) return false;
   await rest(cur ? `/waiters/${cur.id}` : '/waiters', cur ? 'PUT' : 'POST', v);
   return true;
@@ -60,7 +60,8 @@ export async function pickItem(typed: () => string): Promise<RItem | null> {
   setTimeout(() => { const i = document.activeElement as HTMLInputElement; if (initial && i?.closest('.marg-find')) i.setSelectionRange(i.value.length, i.value.length); }, 0);
   return popup;
 }
-export const rowOf = (i: RItem): ERow => ({ item_id: i.id, name: i.name.toUpperCase(), qty: 1, rate: i.sale_rate, gst: i.gst_rate, mrp: i.mrp, stock: i.stock });
+/** `pct` = the table's Extra Charge %, already on every rate of that table. */
+export const rowOf = (i: RItem, pct = 0): ERow => ({ item_id: i.id, name: i.name.toUpperCase(), qty: 1, rate: r2(i.sale_rate * (1 + pct / 100)), gst: i.gst_rate, mrp: i.mrp, stock: i.stock });
 
 /** Home Delivery : No / Yes; Yes asks where to. Null = Esc. */
 export async function askDelivery(cur: { on: boolean; name: string; mobile: string; address: string }) {
@@ -73,7 +74,7 @@ export async function askDelivery(cur: { on: boolean; name: string; mobile: stri
 
 // ------------------------------------------------------------------ the editable grid, shared by KOT and bill conversion
 export interface Grid { rows: ERow[]; paint: () => void; focus: () => void; add: (r: ERow) => void; edit: () => void; cur: () => ERow; key: (e: KeyboardEvent, k: string) => boolean; commit: () => boolean }
-export function editGrid(s: Shell, o: { alter: boolean; hint?: string; mark?: boolean; onPaint: (cur: ERow, editing: boolean) => void; onEnd: () => void; onHint?: () => void }): Grid {
+export function editGrid(s: Shell, o: { alter: boolean; charge?: number; hint?: string; mark?: boolean; onPaint: (cur: ERow, editing: boolean) => void; onEnd: () => void; onHint?: () => void }): Grid {
   const g: { r: number; c: 'name' | 'qty' | 'rate' } = { r: 0, c: 'name' };
   const rows: ERow[] = [blank()];
   let busy = false;
@@ -103,7 +104,7 @@ export function editGrid(s: Shell, o: { alter: boolean; hint?: string; mark?: bo
   };
   const put = (it: RItem) => {
     const old = rows[g.r];
-    rows[g.r] = { ...rowOf(it), kot_id: old?.kot_id };
+    rows[g.r] = { ...rowOf(it, o.charge), kot_id: old?.kot_id };
     if (rows[rows.length - 1].item_id) rows.push(blank());
     at(g.r, 'qty');
   };
@@ -189,7 +190,7 @@ export function qtyPad(title: string, def = 1): Promise<number | null> {
 }
 /** A tap on Save does what End/F10 does: it saves, or while the discount is asked it goes on. */
 export const tapSave = (s: Shell) => { s.w.onKey?.(new KeyboardEvent('keydown', { key: 'F10' }), 'F10'); };
-async function touchPanel(s: Shell, set: KotSettings, g: Grid, busy: () => boolean) {
+async function touchPanel(s: Shell, set: KotSettings, g: Grid, busy: () => boolean, charge = 0) {
   const t = await rest<{ items: TouchItem[]; grouped: boolean }>('/touch');
   const [cols, per] = set.touch_items === '2' ? [3, 18] : [5, 40];
   let page = 0, group: string | null = null, showGroups = t.grouped;
@@ -223,7 +224,7 @@ async function touchPanel(s: Shell, set: KotSettings, g: Grid, busy: () => boole
     } else if (id.startsWith('g:')) { group = id.slice(2); showGroups = false; page = 0; draw(); } else if (id.startsWith('i:')) {
       const it = t.items.find((x) => x.id === Number(id.slice(2)))!;
       const n = await qtyPad(it.name);
-      if (n) g.add({ ...rowOf(it as unknown as RItem), qty: n });
+      if (n) g.add({ ...rowOf(it as unknown as RItem, charge), qty: n });
     }
   });
   draw();
@@ -250,7 +251,7 @@ async function kotScreen(st: { table: RTable; next_no: string; open: number; amo
   s.lastBills(st.last_bills);
   s.w.setFoot('<span><b>Enter</b>-Next</span><span><b>Del</b>-Delete Line</span><span><b>Tab</b>-Rate</span><span><b>F4</b>-Waiter</span><span><b>End/F10</b>-Save</span><span><b>Esc</b>-Exit</span>');
   const g = editGrid(s, {
-    alter: !!old, hint: '← key to change KOT No.', onEnd: () => { finish().catch(fail); }, onHint: () => { header().catch(fail); },
+    alter: !!old, charge: st.table.charge_pct, hint: '← key to change KOT No.', onEnd: () => { finish().catch(fail); }, onHint: () => { header().catch(fail); },
     onPaint: (cur, editing) => {
       const t = totalsOf(g.rows, disc);
       let extra: string | undefined;
@@ -318,7 +319,7 @@ async function kotScreen(st: { table: RTable; next_no: string; open: number; amo
   s.$('.rest-head .wt').addEventListener('click', () => { chooseWaiter().catch(fail); });
   s.$('[data-h=no]').addEventListener('click', () => { header().catch(fail); });
   tools(s, () => tapSave(s));
-  if (st.settings.touch_billing === 'Y') await touchPanel(s, st.settings, g, () => saving);
+  if (st.settings.touch_billing === 'Y') await touchPanel(s, st.settings, g, () => saving, st.table.charge_pct);
   else customerStatus(s, st.table, old?.total ?? st.amount);
   if (old) {
     g.rows.splice(0, 1, ...old.lines.map((l) => ({ item_id: l.item_id, name: l.item_name.toUpperCase(), qty: l.qty, rate: l.rate, gst: l.tax_pct, mrp: l.mrp, deleted: !!l.is_deleted })), blank());
@@ -327,8 +328,9 @@ async function kotScreen(st: { table: RTable; next_no: string; open: number; amo
     g.paint();
     // Marg asks about the table's open KOTs, then who is serving.
     if (st.open && !(await pendingAlert(st.open, st.amount))) { s.w.close(); return closed; }
-    await chooseWaiter();
+    if (st.settings.ask_waiter !== 'N') await chooseWaiter();
   }
+  if (st.table.charge_pct) toast(`${st.table.name} : ${st.table.charge_pct > 0 ? 'Extra Charge' : 'Less'} ${Math.abs(st.table.charge_pct)}% on every rate`);
   return closed;
 }
 export function customerStatus(s: Shell, t: { code: string; name: string }, amount: number) {
@@ -380,7 +382,7 @@ export async function kotView(ids: number[], index: number): Promise<void> {
       if (a === 'Modify') {
         if (k.status === 'billed') { toast(`KOT ${k.kot_no} is billed in ${k.bill_no ?? ''} — change the bill instead`, true); return; }
         if (k.status === 'cancelled') { toast(`KOT ${k.kot_no} is cancelled`, true); return; }
-        await kotScreen({ table: { id: k.table_id, code: k.table_code, name: k.table_name } as RTable, next_no: k.kot_no, open: 0, amount: k.total, last_waiter: k.waiter_id, last_bills: k.last_bills ?? [], settings }, k);
+        await kotScreen({ table: { id: k.table_id, code: k.table_code, name: k.table_name, charge_pct: (await rest<RTable[]>('/tables')).find((t) => t.id === k.table_id)?.charge_pct ?? 0 } as RTable, next_no: k.kot_no, open: 0, amount: k.total, last_waiter: k.waiter_id, last_bills: k.last_bills ?? [], settings }, k);
         await load();
       }
       if (a === 'Print') await printKot(k, settings);
@@ -388,13 +390,15 @@ export async function kotView(ids: number[], index: number): Promise<void> {
       if (a === 'Delete' || a === 'Cancel') {
         if (a === 'Delete' && !canDelete()) { toast(NO_DELETE, true); return; }
         if (!(await margConfirm(`${a} KOT ${k.kot_no} ?`, false))) return;
-        await rest(`/kots/${k.id}/${a.toLowerCase()}`, 'POST', { machine: machine() });
+        const why = a === 'Cancel' ? await fieldsPop('CANCEL REMARK', [{ name: 'reason', label: k.kot_no, width: '320px' }], { width: '480px', check: (v) => (v.reason ? undefined : 'Remark is required') }) : {};
+        if (!why) return;
+        await rest(`/kots/${k.id}/${a.toLowerCase()}`, 'POST', { machine: machine(), ...why });
         changed(); toast(`KOT ${k.kot_no} ${a === 'Delete' ? 'deleted' : 'cancelled'}`);
         s.w.close();
       }
       if (a === 'Amendment') await amendments(k);
       if (a === 'Detail') {
-        await titleAsk(`KOT ${k.kot_no} — ${k.user_name} ${dmy(k.date)} ${hm(k.created_at)} ${k.machine}${k.cleared_at ? ` — CLEARED BY ${k.cleared_by} ${hm(k.cleared_at)}${k.kitchen_remark ? ` : ${k.kitchen_remark}` : ''}` : ''}`, ['OK']);
+        await titleAsk(`KOT ${k.kot_no} — ${k.user_name} ${dmy(k.date)} ${hm(k.created_at)} ${k.machine}${k.cleared_at ? ` — CLEARED BY ${k.cleared_by} ${hm(k.cleared_at)}${k.kitchen_remark ? ` : ${k.kitchen_remark}` : ''}` : ''}${k.note ? ` — NOTE : ${k.note}` : ''}${k.cancel_reason ? ` — CANCELLED : ${k.cancel_reason}` : ''}`, ['OK']);
       }
       if (a === 'Email') await notExist('Email');
       if (a === 'Exit') s.w.close();

@@ -8,7 +8,8 @@ import { rest, fail, fieldsPop, type RTable } from './restcommon.ts';
 import { csvOn, exportTop } from './restcsv.ts';
 
 interface Co { name: string; address1?: string; gstin?: string; fy_start?: string; is_restaurant?: number }
-interface GridData { tables: RTable[]; needs_setup: boolean; prefix: string; touch: boolean; keyboard: boolean }
+interface GridData { qr: { new: number } | null; tables: RTable[]; needs_setup: boolean; prefix: string; touch: boolean; keyboard: boolean }
+let qrNew = 0;
 let co: Co | null = null, data: GridData | null = null, sel = 0, inGrid = true, timer = 0, last = '', opening = false, asked = false;
 let runner: (action: string, label?: string) => void = () => undefined;
 
@@ -19,7 +20,7 @@ const HELP: Record<string, string> = {
   DISPATCH: "Dispatch Management option helps the user to track the status of the customer's order or the generated bill i.e. at which stage the delivery of the order has been completed along with the color indication.",
   'GOOGLE MAP': 'Analysis your Sales on Google Map', 'LIVE CREDIT LIMIT': 'Know your bed debits',
 };
-const ROW1: [string, string][] = [['BILL CONVERSION', 'rest:bill'], ['KOT TRANSFER', 'rest:transfer'], ['KOT PENDING', 'rest:kitchen'], ['KOT MODIFY', 'rest:modify']];
+const ROW1: [string, string][] = [['BILL CONVERSION', 'rest:bill'], ['KOT TRANSFER', 'rest:transfer'], ['KOT PENDING', 'rest:kitchen'], ['KOT MODIFY', 'rest:modify'], ['QR ORDERS', 'rest:qr']];
 const ROW2: [string, string][] = [['ORDER CRM', 'rest:kot-register'], ['DISPATCH', 'rest:dispatch'], ['ANALYSIS', 'report.mis'], ['GOOGLE MAP', 'rest:map'], ['LIVE CREDIT LIMIT', 'report.credit_limits'], ['AUDIT TRAIL', 'rest:amendments'], ['UPDATE', 'rest:update']];
 
 /** Called with the open company every time the main screen refreshes. True when the mode changed. */
@@ -29,13 +30,13 @@ export function useCompany(c: Co, run: typeof runner): boolean {
   co = on ? c : null;
   if (!on) { if (was) stop(); return was; }
   if (!was) start();
-  if (other || !was) { data = null; last = ''; sel = 0; inGrid = true; asked = false; const g = document.getElementById('rest-home'); if (g) g.querySelector('.tiles')!.innerHTML = ''; }
+  if (other || !was) { data = null; last = ''; qrNew = 0; sel = 0; inGrid = true; asked = false; const g = document.getElementById('rest-home'); if (g) g.querySelector('.tiles')!.innerHTML = ''; }
   load().catch(fail);
   return !was;
 }
 const choosing = () => [...document.querySelectorAll('.win')].some((w) => /LIST OF COMPANIES|SELECT TO EXECUTE/.test(w.textContent ?? ''));
 function start() {
-  if (!document.getElementById('rest-css')) document.head.append(h('link', { id: 'rest-css', rel: 'stylesheet', href: 'restaurant.css?v=5' }));
+  if (!document.getElementById('rest-css')) document.head.append(h('link', { id: 'rest-css', rel: 'stylesheet', href: 'restaurant.css?v=6' }));
   const box = h('div', { id: 'rest-home' });
   const btn = ([l, a]: [string, string]) => `<button type="button" tabindex="-1" data-a="${a}" class="${l === 'UPDATE' ? 'upd' : ''}" ${HELP[l] ? `title="${esc(HELP[l])}"` : ''}>${l}</button>`;
   box.innerHTML = `<div class="tiles"></div><div class="r1">${ROW1.map(btn).join('')}</div><div class="r2">${ROW2.map(btn).join('')}</div>`;
@@ -89,9 +90,27 @@ async function load() {
   data = d;
   document.body.classList.toggle('rest-touch', d.touch);
   keyboard(d.keyboard);
+  qrButton(d.qr);
   const key = JSON.stringify(d.tables);
   if (key !== last) { last = key; draw(); }
   if (d.needs_setup && !asked && !winCount() && can('masters.ledger')) { asked = true; await setup(); }
+}
+/** QR ORDERS shows how many guests are waiting, and rings when one more comes. Hidden while SuperAdmin keeps the QR menu closed. */
+function qrButton(qr: GridData['qr']) {
+  const b = document.querySelector('#rest-home [data-a="rest:qr"]') as HTMLElement | null;
+  if (!b) return;
+  b.parentElement!.classList.toggle('has-qr', !!qr);
+  b.textContent = qr?.new ? `QR ORDERS (${qr.new})` : 'QR ORDERS';
+  b.classList.toggle('wait', !!qr?.new);
+  if ((qr?.new ?? 0) > qrNew) { ring(); toast(`QR menu : ${qr!.new} waiting`); }
+  qrNew = qr?.new ?? 0;
+}
+function ring() {
+  try {
+    const a = new AudioContext(), end = a.currentTime + 0.7;
+    [880, 1175, 880].forEach((f, i) => { const o = a.createOscillator(), g = a.createGain(); o.frequency.value = f; g.gain.value = 0.15; o.connect(g).connect(a.destination); o.start(a.currentTime + i * 0.2); o.stop(a.currentTime + i * 0.2 + 0.15); });
+    setTimeout(() => { a.close().catch(() => undefined); }, (end - a.currentTime) * 1000 + 300);
+  } catch { /* the browser allows sound only after the first click */ }
 }
 /** DESCRIPTION: how many tables, and what they are called. Shown when the company is opened for the first time. */
 async function setup() {
@@ -143,6 +162,9 @@ export async function restRun(what = ''): Promise<unknown> {
     case 'transfer': return (await import('./restkitchen.ts')).transfer();
     case 'kitchen': return (await import('./restkitchen.ts')).kitchen();
     case 'modify': return (await import('./restkitchen.ts')).kotModify();
+    case 'qr': return (await import('./restqr.ts')).qrOrders();
+    case 'qr-items': return (await import('./restqr.ts')).qrItems();
+    case 'qr-codes': return (await import('./restqr.ts')).qrCodes();
     case 'map': return notExist('Google Map');
     case 'update': last = ''; await load(); return toast('Updated');
     case 'dispatch': return (await adm()).dispatch();
@@ -163,8 +185,10 @@ export function restMenu(): MenuItem | null {
   const add = (ok: boolean, ...m: MenuItem[]) => { if (ok) out.push(...m); };
   const m = (label: string, hot: string, action: string): MenuItem => ({ label, hot, action: `rest:${action}` });
   add(sale, m('Bill Conversion', 'B', 'bill'), m('KOT Transfer', 'T', 'transfer'), m('KOT Pending (Kitchen)', 'K', 'kitchen'), m('KOT Modify', 'M', 'modify'), m('Dispatch', 'D', 'dispatch'));
+  const qr = [...(sale ? [m('QR Orders', 'O', 'qr'), m('QR Menu Items', 'I', 'qr-items')] : can('masters.item') ? [m('QR Menu Items', 'I', 'qr-items')] : []), ...(can('masters.ledger') ? [m('Print QR Codes', 'P', 'qr-codes')] : [])];
+  add(qr.length > 0, { label: 'QR Menu', hot: 'Q', children: qr });
   if (out.length) out.push('-');
-  add(rep, { label: 'Restaurant Reports', hot: 'R', children: [m('Waiter Wise Sale', 'W', 'waiter-sales'), m('Table Wise Sale', 'T', 'table-sales'), m('KOT Register', 'K', 'kot-register'), m('Kitchen Pending List', 'P', 'kitchen-pending'), m('KOT Amendments', 'A', 'amendments'), m('KOT Transfers', 'F', 'transfers'), m('Bill Audit', 'B', 'bill-audit'), ...(can('feature.view_cost') ? [{ label: 'Todays Gross Profit', hot: 'G', action: 'report.gp' }] : [])] });
+  add(rep, { label: 'Restaurant Reports', hot: 'R', children: [{ label: 'Waiter Reports', hot: 'W', children: [m('Waiter Wise Sale + Commission', 'W', 'waiter-sales'), m('Waiter Collection', 'C', 'waiter-collection'), m('Bill Wise Collection', 'B', 'waiter-bills'), m('Group Wise Sale', 'G', 'waiter-category'), m('Sale Return', 'R', 'waiter-returns'), ...(can('feature.view_cost') ? [m('Gross Profit', 'P', 'waiter-profit')] : [])] }, m('Table Wise Sale', 'T', 'table-sales'), m('KOT Register', 'K', 'kot-register'), m('Kitchen Pending List', 'P', 'kitchen-pending'), m('KOT Amendments', 'A', 'amendments'), m('KOT Transfers', 'F', 'transfers'), m('Bill Audit', 'B', 'bill-audit'), m('QR Order Register', 'Q', 'qr-orders'), ...(can('feature.view_cost') ? [{ label: 'Todays Gross Profit', hot: 'G', action: 'report.gp' }] : [])] });
   add(can('masters.ledger'), m('Table Master', 'a', 'tables')); add(can('masters.salesman'), m('Waiter Master', 'W', 'waiters'));
   if (can('masters.company')) { out.push('-', m('Control Room', 'C', 'control'), { label: 'Activations', hot: 'v', children: [m('Activate Touch Billing', 'T', 'touch'), m('Virtual Keyboard', 'V', 'keyboard')] }); add(can('feature.view_cost'), m('Full Backup (CSV)', 'F', 'backup')); }
   while (out[out.length - 1] === '-') out.pop();

@@ -543,6 +543,17 @@ CREATE TABLE IF NOT EXISTS deleted_companies (
   data TEXT NOT NULL,                       -- JSON: the companies row, its ledger shares and next ledger no.
   deleted_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), deleted_by TEXT NOT NULL DEFAULT ''
 );
+-- QR menu of a restaurant company: what SuperAdmin allows. No row = closed. Kept when a company is deleted (ids are never reused).
+CREATE TABLE IF NOT EXISTS qr_access (
+  company_id INTEGER PRIMARY KEY, menu_on INTEGER NOT NULL DEFAULT 0,
+  guest_order INTEGER NOT NULL DEFAULT 0, guest_approval INTEGER NOT NULL DEFAULT 1, staff_order INTEGER NOT NULL DEFAULT 0,
+  updated_by TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
+-- Employees who may take orders from the QR menu (when staff_order is on).
+CREATE TABLE IF NOT EXISTS qr_order_users (
+  company_id INTEGER NOT NULL, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (company_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS company_ledger_sequences (
   company_id INTEGER PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
   next_ledger_num INTEGER NOT NULL DEFAULT 1001 CHECK (next_ledger_num >= 1001)

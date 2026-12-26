@@ -11,7 +11,7 @@ import { askDelivery, customerStatus, editGrid, pickWaiter, tapSave, tools } fro
 import { company } from './restaurant.ts';
 
 interface Pay { ledger_id: number; amount: number; remark: string; detail: string }
-interface Start { table: RTable; no: string; kots: Kot[]; last_bills: LastBill[]; settings: { terms: string; thanks: string } }
+interface Start { table: RTable; no: string; kots: Kot[]; last_bills: LastBill[]; settings: { terms: string; thanks: string; load_kots: string } }
 
 export async function pickTable(title = 'LEDGERS'): Promise<RTable | null> {
   const rows = (await rest<RTable[]>('/tables')).filter((t) => t.active);
@@ -23,17 +23,44 @@ export async function pickTable(title = 'LEDGERS'): Promise<RTable | null> {
   });
 }
 
+/** Load Pending Challans = S : the KOTs of this bill are picked by hand (split bill). Null = Esc. */
+async function pickKots(table: string, kots: Kot[]): Promise<Kot[] | null> {
+  const on = new Set<number>(kots.map((k) => k.id));
+  let taken = false;
+  const picked = popList<Kot>({
+    title: `PENDING KOT : ${table}`, rows: kots, search: (k) => `${k.kot_no} ${k.waiter ?? ''}`, width: '760px', cols: [
+      { title: '', get: (k) => (on.has(k.id) ? '✓' : ''), width: '7%' }, { title: 'KOT', get: (k) => k.kot_no, width: '20%' }, { title: 'TIME', get: (k) => k.created_at.slice(11, 16), width: '13%' },
+      { title: 'WAITER', get: (k) => k.waiter ?? '', width: '30%' }, { title: 'ITEMS', get: (k) => k.lines.length, num: true, width: '12%' }, { title: 'AMOUNT', get: (k) => f2(k.total), num: true, width: '18%' }],
+    detail: (k) => (k ? `<div style="grid-column:1/-1">${esc(k.lines.map((l) => `${l.qty}-${l.item_name}`).join(', '))}</div>` : ''),
+    foot: '<span><b>S_Bar</b>-Un/Select</span><span><b>*</b>-All</span><span><b>/</b>-None</span><span><b>Enter</b>-Load Selected</span><span><b>Esc</b>-Exit</span>',
+    onKey: (k, cur, pop) => {
+      if (k === 'Enter') { if (!on.size) { toast('Select at least one KOT', true); return true; } taken = true; return false; }
+      if (!['Space', '+', '-', '*', '/'].includes(k)) return false;
+      if (k === '*') kots.forEach((x) => on.add(x.id)); else if (k === '/') on.clear(); else if (cur) { if (k === '-' || (k === 'Space' && on.has(cur.id))) on.delete(cur.id); else on.add(cur.id); }
+      pop.refresh(); return true;
+    },
+  });
+  [...document.querySelectorAll('.marg-pop')].pop()?.classList.add('look-only');   // a tap shows a row, it doesn't load it
+  const one = await picked;
+  return !one ? null : taken ? kots.filter((k) => on.has(k.id)) : [one];   // a double click loads just that KOT
+}
 export async function billConversion(tableId?: number): Promise<void> {
   const s = entryShell('SALE ENTRY', 'sale', 'Bill No.');
   const closed = new Promise<void>((r) => { s.w.onClose = () => r(); });
   s.head({ date: dmy(today()), type: 'LOCAL' });
   s.w.setFoot('<span><b>Enter</b>-Next</span><span><b>Del</b>-Delete Line</span><span><b>F4</b>-Waiter</span><span><b>End/F10</b>-Save</span><span><b>Esc</b>-Exit</span>');
-  let st: Start | null = null;
+  let st: Start | null = null, partial = false;
   try {
     for (;;) {
       const id = tableId ?? (await pickTable())?.id;
       if (!id) { s.w.close(); return closed; }
       st = await rest<Start>(`/bill-start/${id}`);
+      if (st.kots.length > 1 && st.settings.load_kots === 'S') {
+        const some = await pickKots(st.table.name, st.kots);
+        if (some) { partial = some.length < st.kots.length; st.kots = some; break; }
+        if (tableId) { s.w.close(); return closed; }
+        continue;
+      }
       if (st.kots.length) break;
       toast(`${st.table.name} has no unbilled KOT`, true);
       st = null;
@@ -49,7 +76,7 @@ export async function billConversion(tableId?: number): Promise<void> {
   s.lastBills(b.last_bills);
   customerStatus(s, b.table, r2(b.kots.reduce((x, k) => x + k.total, 0)));
   const g = editGrid(s, {
-    alter: false, mark: true, hint: '← key to change Bill No.', onEnd: () => { finish().catch(fail); }, onHint: () => { header().catch(fail); },
+    alter: false, charge: b.table.charge_pct, mark: true, hint: '← key to change Bill No.', onEnd: () => { finish().catch(fail); }, onHint: () => { header().catch(fail); },
     onPaint: (cur) => { s.value(paintFoot(s, g.rows, cur, disc).sub); },
   });
   async function header() {
@@ -88,7 +115,7 @@ export async function billConversion(tableId?: number): Promise<void> {
       }
       const res = await rest<{ id: number; no: string; refund: number }>('/bills', 'POST', {
         table_id: b.table.id, waiter_id: waiter?.id || null, no, date, discount: disc, bill_remark: msg.remark, message: msg.message, home_delivery: del.on, cust_name: del.name, cust_mobile: del.mobile, cust_address: del.address,
-        machine: machine(), kots: b.kots.map((k) => ({ id: k.id, rev: k.rev })), lines: g.rows.filter((r) => r.item_id).map((r) => ({ item_id: r.item_id, qty: r.qty, rate: r.rate, kot_id: r.kot_id })), payments: pays,
+        machine: machine(), partial, kots: b.kots.map((k) => ({ id: k.id, rev: k.rev })), lines: g.rows.filter((r) => r.item_id).map((r) => ({ item_id: r.item_id, qty: r.qty, rate: r.rate, kot_id: r.kot_id })), payments: pays,
       });
       saved = true;
       s.head({ no: res.no });

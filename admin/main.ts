@@ -20,7 +20,7 @@ interface User {
   shared_ledger_company_ids?: number[];
 }
 interface Role { id: number; name: string; is_super: number; perms: string[]; users: number }
-type Tab = 'companies' | 'users' | 'roles' | 'approvals' | 'stockAdjust';
+type Tab = 'companies' | 'qrmenu' | 'users' | 'roles' | 'approvals' | 'stockAdjust';
 
 // ---------------------------------------------------------------- storage
 const store = {
@@ -33,7 +33,7 @@ const store = {
 const SERVER = '';
 store.del('margAdmin.server');   // the old login-screen setting
 let me: Me | null = (() => { try { return JSON.parse(store.get('margAdmin.me') ?? 'null') as Me | null; } catch { return null; } })();
-let tab: Tab = (['companies', 'users', 'roles', 'approvals', 'stockAdjust'] as Tab[]).find((t) => t === store.get('margAdmin.tab')) ?? 'companies';
+let tab: Tab = (['companies', 'qrmenu', 'users', 'roles', 'approvals', 'stockAdjust'] as Tab[]).find((t) => t === store.get('margAdmin.tab')) ?? 'companies';
 
 // Roles & Permissions editor state (survives a re-render of the page).
 let roleSel: number | undefined;
@@ -68,6 +68,7 @@ const ICON = {
   shield: '<path d="M12 3 4.5 6v5.5c0 4.6 3.1 8.2 7.5 9.5 4.4-1.3 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2 2 4-4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   download: '<path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+  qr: '<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM20 14v.01M14 20v.01M20 20h-3"/>',
   check: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
 };
 
@@ -278,6 +279,7 @@ function shellView() {
     ['stockAdjust', 'Stock Adjustment Approval', ICON.check],
     ['users', 'Users', ICON.users],
     ['roles', 'Roles & Permissions', ICON.shield],
+    ['qrmenu', 'QR Menu', ICON.qr],
   ];
   const content = h('main', { class: 'content', id: 'content' });
 
@@ -309,7 +311,7 @@ function shellView() {
       }, svg(icon), h('span', {}, label)))),
     content);
 
-  const view = tab === 'companies' ? companiesView : tab === 'approvals' ? approvalsView : tab === 'stockAdjust' ? stockAdjustView : tab === 'users' ? usersView : rolesView;
+  const view = tab === 'companies' ? companiesView : tab === 'qrmenu' ? qrMenuView : tab === 'approvals' ? approvalsView : tab === 'stockAdjust' ? stockAdjustView : tab === 'users' ? usersView : rolesView;
   view(content).catch((e) => content.replaceChildren(h('div', { class: 'empty err' }, (e as Error).message)));
   return shell;
 }
@@ -552,6 +554,50 @@ async function companiesView(root: HTMLElement) {
     )),
     h('div', { class: 'toolbar' }, search),
     grid);
+}
+
+// ---------------------------------------------------------------- QR menu (restaurant companies)
+interface QrAccess { id: number; name: string; company_code: string | null; menu_on: number; guest_order: number; guest_approval: number; staff_order: number; users: { id: number; name: string; role: string; allowed: boolean }[] }
+async function qrMenuView(root: HTMLElement) {
+  root.replaceChildren(pageHead('QR Menu', 'Who may order from the QR menu of each restaurant.'), loading());
+  const list = await api<QrAccess[]>('/admin/qr-access');
+  const card = (c: QrAccess) => {
+    const tick = (label: string, hint: string, on: boolean, change: () => void) => {
+      const box = h('input', { type: 'checkbox', checked: on, onchange: change }) as HTMLInputElement;
+      const row = h('label', { class: 'qr-row' }, box, h('span', {}, h('strong', {}, label), h('small', { class: 'muted' }, hint)));
+      return { box, row };
+    };
+    const menu = tick('QR menu open', 'Guests who scan a table\'s QR code see the menu. Off = the page says the menu is closed.', !!c.menu_on, () => sync());
+    const guest = tick('Guests can order', 'Off = guests can only look at the menu.', !!c.guest_order, () => sync());
+    const direct = tick('Accept guest orders at the counter first', 'On = an order becomes a KOT after somebody accepts it in QR ORDERS. Off = it goes straight to the kitchen.', !!c.guest_approval, () => sync());
+    const staff = tick('Employees can order', 'Employees sign in on the QR page with their own user name and take orders for any table.', !!c.staff_order, () => sync());
+    const people = c.users.map((u) => ({ id: u.id, box: h('input', { type: 'checkbox', checked: u.allowed, onchange: () => sync() }) as HTMLInputElement, u }));
+    const who = h('div', { class: 'qr-people' }, h('div', { class: 'muted' }, people.length ? 'Allowed employees (SuperAdmin users always may):' : 'No other user can open this company yet. Add one under Users.'),
+      people.map((p) => h('label', { class: 'check-inline' }, p.box, h('span', {}, `${p.u.name} `, h('small', { class: 'muted' }, p.u.role)))));
+    const save = h('button', { class: 'btn primary', type: 'button', disabled: true }, 'Save') as HTMLButtonElement;
+    const value = () => ({ menu_on: menu.box.checked, guest_order: guest.box.checked, guest_approval: direct.box.checked, staff_order: staff.box.checked, users: people.filter((p) => p.box.checked).map((p) => p.id) });
+    let saved = JSON.stringify(value());
+    const sync = () => {
+      for (const x of [guest, staff]) x.box.disabled = !menu.box.checked;
+      direct.box.disabled = !menu.box.checked || !guest.box.checked;
+      people.forEach((p) => { p.box.disabled = !menu.box.checked || !staff.box.checked; });
+      dirtyQr[JSON.stringify(value()) === saved ? 'delete' : 'add'](c.id);
+      dirty = dirtyQr.size > 0;
+      save.disabled = !dirtyQr.has(c.id);
+    };
+    save.addEventListener('click', async () => {
+      const v = value();
+      save.disabled = true;
+      try { await api(`/admin/qr-access/${c.id}`, 'PUT', v); saved = JSON.stringify(v); toast(`QR menu of ${c.name} saved`); } catch (e) { fail(e); }
+      sync();
+    });
+    sync();
+    return h('article', { class: 'card' }, h('div', { class: 'card-top' }, h('h3', {}, c.name), c.company_code ? h('span', { class: 'badge gold' }, `Code: ${c.company_code}`) : null),
+      menu.row, guest.row, direct.row, staff.row, who, h('div', { class: 'card-actions' }, save));
+  };
+  const dirtyQr = new Set<number>();
+  root.replaceChildren(pageHead('QR Menu', 'Who may order from the QR menu of each restaurant. A change works at once. QR codes are printed in the ERP: Restaurant → QR Menu → Print QR Codes.'),
+    list.length ? h('div', { class: 'cards' }, list.map(card)) : h('div', { class: 'empty' }, 'No restaurant company yet. Create one under Companies with the RESTAURANT type.'));
 }
 
 // ---------------------------------------------------------------- ledger approvals

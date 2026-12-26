@@ -7,8 +7,8 @@ import { kotView } from './restkot.ts';
 import { setCsv } from './restcsv.ts';
 
 const KOT_CSV = {
-  head: ['KOT', 'DATE', 'TABLE CODE', 'TABLE', 'USER', 'WAITER', 'STATUS', 'QTY', 'TAXABLE', 'SGST', 'CGST', 'DISCOUNT', 'ROUND OFF', 'VALUE', 'TIME', 'KITCHEN REMARK', 'BILL NO'],
-  row: (k: Kot) => [k.kot_no, k.date, k.table_code, k.table_name, k.user_name, k.waiter, k.status, k.qty, k.taxable, k.sgst, k.cgst, k.discount, k.round_off, k.total, hm(k.created_at), k.kitchen_remark, k.bill_no],
+  head: ['KOT', 'DATE', 'TABLE CODE', 'TABLE', 'USER', 'WAITER', 'STATUS', 'QTY', 'TAXABLE', 'SGST', 'CGST', 'DISCOUNT', 'ROUND OFF', 'VALUE', 'TIME', 'NOTE', 'KITCHEN REMARK', 'BILL NO'],
+  row: (k: Kot) => [k.kot_no, k.date, k.table_code, k.table_name, k.user_name, k.waiter, k.status, k.qty, k.taxable, k.sgst, k.cgst, k.discount, k.round_off, k.total, hm(k.created_at), k.note, k.kitchen_remark, k.bill_no],
 };
 
 // ------------------------------------------------------------------ KITCHEN PENDINGS
@@ -43,7 +43,7 @@ export async function kitchen(): Promise<void> {
       <span>Qty. : ${k.qty}/${k.lines_n}</span><b>Day's ${days}</b><span>Credit :</span><b>${f2(k.total)}</b><span>BILL :</span><b>${f2(k.total)}</b><span>Disc. :</span><b>${f2(k.discount)}</b>`;
     $('.rest-side').innerHTML = `<div class="cap u4"><span>USER</span><span>DATE</span><span>TIME</span><span>MACHINE</span></div>${!k ? '' : `<div class="sb"><div class="bl">CREATED BY</div><div>${esc(k.user_name)} ${dmy(k.date)} ${esc(k.created_at.slice(11, 19))} ${esc(k.machine)}</div>
       <div class="cap">BILL DETAIL</div><div>Amount:${k.taxable}</div><div>SGST &nbsp;:${k.sgst}</div><div>CGST &nbsp;:${k.cgst}</div><div>Waiter:${esc(k.waiter ?? '')}</div>
-      <div class="cap">ITEM DETAIL</div>${k.lines.filter((l) => !l.is_deleted).map((l) => `<div>${l.qty}-${esc(l.item_name)}</div>`).join('')}</div>`}`;
+      ${k.note ? `<div class="cap">NOTE</div><div class="kp-note">${esc(k.note)}</div>` : ''}<div class="cap">ITEM DETAIL</div>${k.lines.filter((l) => !l.is_deleted).map((l) => `<div>${l.qty}-${esc(l.item_name)}</div>`).join('')}</div>`}`;
   };
   const load = async () => {
     const r = await rest<Kot[]>('/kots?status=pending&lines=1'), key = JSON.stringify(r);

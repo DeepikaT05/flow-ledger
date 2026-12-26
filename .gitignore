@@ -11,6 +11,7 @@ data/
 # Build output (made by `npm run build` / `npm start`)
 public/app.js
 public/app.js.map
+public/qrmenu.js
 admin-public/admin.js
 admin-public/admin.js.map
 *.apk

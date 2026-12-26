@@ -306,3 +306,10 @@ input[type="checkbox"]:disabled { cursor: not-allowed; }
 .pill.co-single { color: #0284c7; font-weight: 600; background: #e0f2fe; border-color: #bae6fd; }
 .pill.co-multi { color: #166534; font-weight: 600; background: #dcfce7; border-color: #bbf7d0; }
 .pill.co-all { color: #475569; font-weight: 600; background: #f1f5f9; border-color: #cbd5e1; }
+
+/* QR Menu */
+.qr-row { display: flex; gap: 10px; align-items: flex-start; padding: 9px 0; border-bottom: 1px solid var(--border); cursor: pointer; }
+.qr-row input { width: 20px; height: 20px; margin-top: 2px; flex: none; accent-color: var(--brand); }
+.qr-row strong, .qr-row small { display: block; }
+.qr-row:has(input:disabled) { opacity: .55; cursor: default; }
+.qr-people { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; max-height: 240px; overflow: auto; }

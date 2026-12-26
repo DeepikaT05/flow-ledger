@@ -5,13 +5,13 @@ import { margBar, margPop, notExist } from './margui.ts';
 import { inWords } from './receipt.ts';
 import { printHtml } from './billing.ts';
 
-export interface RTable { id: number; code: string; name: string; ledger_id: number; kots: number; amount: number; pending: number; state: 'free' | 'pending' | 'cleared'; active: number }
-export interface Waiter { id: number; name: string; active: number }
+export interface RTable { id: number; code: string; name: string; ledger_id: number; kots: number; amount: number; pending: number; state: 'free' | 'pending' | 'cleared'; active: number; charge_pct: number }
+export interface Waiter { id: number; name: string; active: number; commission?: number }
 export interface KotLine { id?: number; item_id: number; item_name: string; qty: number; rate: number; tax_pct: number; taxable: number; tax: number; amount: number; is_deleted: number; mrp: number; unit?: string }
 export interface Kot {
   id: number; kot_no: string; date: string; table_id: number; table_code: string; table_name: string; waiter_id: number | null; waiter: string | null;
   user_name: string; machine: string; type: string; home_delivery: number; cust_name: string; cust_mobile: string; cust_address: string;
-  status: 'pending' | 'cleared' | 'billed' | 'cancelled'; kitchen_remark: string; cleared_at: string | null; cleared_by: string | null; bill_no: string | null;
+  note: string; cancel_reason: string; status: 'pending' | 'cleared' | 'billed' | 'cancelled'; kitchen_remark: string; cleared_at: string | null; cleared_by: string | null; bill_no: string | null;
   taxable: number; sgst: number; cgst: number; discount: number; round_off: number; total: number; prints: number; modified: number; rev: number;
   qty: number; lines_n: number; created_at: string; lines: KotLine[]; last_bills?: LastBill[];
 }
@@ -88,7 +88,7 @@ export async function pendingAlert(count: number, amount: number): Promise<boole
   return (await buttons(w, ['Yes', 'No'], 1)) === 'Yes';
 }
 
-export interface PF { name: string; label: string; value?: string; options?: string[]; date?: boolean; num?: boolean; area?: boolean; password?: boolean; hint?: string; width?: string }
+export interface PF { name: string; label: string; value?: string; options?: string[]; date?: boolean; num?: boolean; signed?: boolean; area?: boolean; password?: boolean; hint?: string; width?: string }
 /** A Marg box of "Label : value" lines. Enter goes to the next line and closes after the last; Esc returns null. */
 export function fieldsPop(title: string, fields: PF[], opts: { width?: string; foot?: string; cls?: string; check?: (v: Record<string, string>) => string | void } = {}): Promise<Record<string, string> | null> {
   return new Promise((resolve) => {
@@ -107,7 +107,7 @@ export function fieldsPop(title: string, fields: PF[], opts: { width?: string; f
       for (const [i, f] of fields.entries()) {
         let v = els[i].value.trim();
         if (f.date) { const d = isoOf(v); if (!d) { toast('Enter the date as DD/MM/YYYY', true); go(i); return; } v = d; }
-        if (f.num && !(Number.isFinite(Number(v || 0)) && Number(v || 0) >= 0)) { toast(`${f.label.trim()}: enter a number`, true); go(i); return; }
+        if (f.num && !(Number.isFinite(Number(v || 0)) && (f.signed || Number(v || 0) >= 0))) { toast(`${f.label.trim()}: enter a number`, true); go(i); return; }
         out[f.name] = v;
       }
       const bad = opts.check?.(out);
@@ -203,7 +203,7 @@ export const packingSlip = (shop: string, k: Kot) => `<div class="rslip"><table 
   <tr><td>${esc(k.table_name)}</td><td>Date : ${dmy(k.date)}</td></tr><tr><td>WAITER : ${esc(k.waiter ?? '')}</td><td>Time : ${hm(k.created_at)}</td></tr></table>
   <table class="it nb"><thead><tr><th>S.</th><th>Description</th><th class="n">Qty</th></tr></thead><tbody>${k.lines.filter((l) => !l.is_deleted)
     .map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.item_name)}</td><td class="n">${f2(l.qty)}</td></tr>`).join('')}</tbody></table>
-  ${k.home_delivery ? `<div class="wd">HOME DELIVERY ${esc([k.cust_name, k.cust_mobile, k.cust_address].filter(Boolean).join(', '))}</div>` : ''}</div>`;
+  ${k.note ? `<div class="wd">NOTE : ${esc(k.note)}</div>` : ''}${k.home_delivery ? `<div class="wd">HOME DELIVERY ${esc([k.cust_name, k.cust_mobile, k.cust_address].filter(Boolean).join(', '))}</div>` : ''}</div>`;
 export const kotSlip = (title: string, co: { name: string; address1?: string; gstin?: string }, k: Kot, set: { terms: string; thanks: string }) => slipHtml({
   title, shop: co.name, address: co.address1, gstin: co.gstin, table: k.table_name, no: k.kot_no, cust: k.cust_name, user: k.user_name, date: dmy(k.date), time: hm(k.created_at),
   groups: [{ lines: k.lines.filter((l) => !l.is_deleted).map((l) => ({ name: l.item_name, qty: l.qty, rate: l.rate, amt: l.taxable })) }],

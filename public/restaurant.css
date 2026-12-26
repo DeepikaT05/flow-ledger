@@ -144,3 +144,15 @@ body.rest-vk .win.marg-pop .marg-list { max-height: calc(100vh - 262px); }
 @media (max-width: 1320px) { #rest-home .r1 button { font-size: 13px; padding: 3px 2px; white-space: normal; } #rest-home .r2 button { font-size: 10.5px; padding: 2px; line-height: 1.15; white-space: normal; } #rest-home .r2 button.upd { font-size: 14px; } }
 @media (max-width: 1320px) { .rest-side pre { font-size: 11.5px; margin: 6px 6px 0 10px; } }
 .kp-l .fb { display: flex; align-items: center; white-space: nowrap; } .kp-l .fb input { flex: 1; min-width: 0; }
+.win.marg-pop .marg-list tr.sel.due td { color: #ffc9c9; }
+/* QR menu */
+#rest-home .r1 [data-a="rest:qr"] { display: none; } #rest-home .r1.has-qr { grid-template-columns: repeat(5, 1fr); } #rest-home .r1.has-qr [data-a="rest:qr"] { display: block; }
+#rest-home .r1 button.wait { background: #ffd43b; color: #7a0000; animation: qrwait 1s steps(2) infinite; } @keyframes qrwait { 50% { background: #ff8f8f; } }
+@media (prefers-reduced-motion: reduce) { #rest-home .r1 button.wait { animation: none; } }
+.rest-qr .marg-screen { display: flex; flex-direction: column; height: 100%; } .rest-qr .qo-top { padding: 5px 10px; font-weight: bold; background: #fff6d6; white-space: pre-wrap; } .rest-qr .qo-rows { flex: 1; overflow: auto; background: #fff; }
+.rest-qr table { width: 100%; border-collapse: collapse; } .rest-qr th { position: sticky; top: 0; text-align: left; background: #1f7fc4; color: #fff; padding: 4px 8px; } .rest-qr td { padding: 5px 8px; vertical-align: top; border-bottom: 1px solid #ddd; } .rest-qr .n { text-align: right; }
+.rest-qr tr.new td { background: #fff3bf; font-weight: bold; } .rest-qr tr.rejected td { color: #a00000; } .rest-qr tr.sel td { background: #9cc2f5; } .rest-qr .it em { display: block; color: #a00000; } .rest-qr .none { text-align: center; padding: 30px; }
+.kp-note { color: #a00000; font-weight: bold; white-space: normal; }
+.qrshow { grid-column: 1/-1; display: flex; gap: 14px; align-items: center; } .qrshow svg { width: 96px; height: 96px; background: #fff; padding: 4px; } .qrshow div { overflow-wrap: anywhere; }
+.qrcards:not(:last-child) { break-after: page; } .qrcards + .qrcards { padding-top: 5mm; } .qrcards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8mm; } .qrcard { border: 2px solid #000; border-radius: 4mm; padding: 6mm; text-align: center; font-family: Arial, sans-serif; color: #000; break-inside: avoid; display: flex; flex-direction: column; align-items: center; gap: 2mm; }
+.qrcard b { font-size: 16px; } .qrcard .q svg { width: 52mm; height: 52mm; display: block; } .qrcard strong { font-size: 22px; } .qrcard span { font-size: 12px; }
