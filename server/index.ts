@@ -783,45 +783,47 @@ const jwRefRows = (where: string, ...args: SQLInputValue[]) => (db.prepare(`${JW
   .filter((r) => r.gross > 0.0005 || r.sets > 0);
 /** AVAILABLE STOCKS of an item: its Refs still in stock. */
 app.get('/api/items/:id/jewel-refs', h((req) => jwRefRows('AND bi.item_id=?', Number(req.params.id))));
+/**
+ * A piece entered in the item master (opening stock, not bought on a bill). Its tag carries the item's
+ * barcode or code, or PA + item id when it has no barcode (tagOfItem). null = no such tag, or already sold.
+ * An item without a weight in the master is not a piece: ref '' = only the item was scanned.
+ */
+function itemMasterRef(tag: string) {
+  const code = tag.trim().toUpperCase();
+  if (!code) return null;
+  const f = (k: string) => `UPPER(TRIM(COALESCE(json_extract(details,'$.${k}'),'')))`;
+  const it = db.prepare(`SELECT * FROM items WHERE ${f('barcode')}=:c OR ${f('code')}=:c OR (${f('barcode')}='' AND 'PA'||printf('%06d',id)=:c)
+    ORDER BY ${f('barcode')}=:c DESC, ${f('code')}=:c DESC, id LIMIT 1`).get({ c: code }) as Row | undefined;
+  if (!it) return null;
+  const used = db.prepare(`SELECT bi.item_id, b.type, bi.qty, json_extract(bi.jw,'$.gross') AS gross, json_extract(bi.jw,'$.net') AS net, json_extract(bi.jw,'$.pure') AS pure
+    FROM bill_items bi JOIN bills b ON b.id=bi.bill_id WHERE UPPER(TRIM(bi.batch))=?`).all(code) as Row[];
+  // The same number on a purchase or on another item is that piece's Ref. (now sold), not this one.
+  if (used.some((x) => Number(x.item_id) !== Number(it.id) || ['PURCHASE', 'PURCHASE_CHALLAN'].includes(String(x.type)))) return null;
+  const d = JSON.parse(String(it.details || '{}')) as Record<string, string>;
+  const gw = num(d.jw_gw) || num(d.jw_weight), less = num(d.jw_less);
+  const piece = { item_id: it.id, item_name: it.name, supplier: 'ITEM MASTER', invoice: 'OPENING', inv_date: '' };
+  if (gw <= 0) return { ...piece, ref: '', sets: 0, gross: 0, net: 0, pure: 0, jw: null };
+  const nw = num(d.jw_nw) || Math.max(0, gw - less);
+  const pure = nw * (d.jw_purity_unit === 'K' ? num(d.jw_purity) / 24 : num(d.jw_purity || 100) / 100);
+  // What is left: the master's piece / lot, less sales, plus sale returns.
+  const left = (k: string, own: number) => used.reduce((t, x) => t + (x.type === 'SALE_RETURN' ? 1 : -1) * num(x[k]), own);
+  const sets = r2(left('qty', num(it.opening_stock) || 1)), gross = r3(left('gross', gw));
+  if (sets <= 0 || gross <= 0.0005) return null;
+  // Making, purity, polish and M.R.P. are not sent: the bill then takes them from the item master, as for an item picked by name.
+  const jw = { gross: gw, stoneYes: less > 0 || d.jw_stone === 'Yes' ? 'Yes' : 'No', stonePcs: less > 0 ? 1 : 0, stoneUnit: 'Gm', stone: less, tray: d.jw_tray || '' };
+  return { ...piece, ref: code, sets, gross, net: r3(left('net', nw)), pure: r3(left('pure', pure)), jw: JSON.stringify(jw) };
+}
 /** A Ref typed / scanned in a bill: the item it belongs to and what is left of it. */
 app.get('/api/jewel/ref/:ref', h((req) => {
   const rawRef = String(req.params.ref).trim();
   let refCode = rawRef;
   if (refCode.startsWith('{') && refCode.endsWith('}')) {
-    try { refCode = JSON.parse(refCode).code || refCode; } catch {}
+    try { refCode = String(JSON.parse(refCode).code || refCode).trim(); } catch {}
   }
   const hit = jwRefRows('AND UPPER(TRIM(bi.batch))=UPPER(?)', refCode)[0];
   if (hit) return hit;
 
-  // Fallback: check items table for item with matching barcode, code, or details->barcode
-  const it = db.prepare(`SELECT * FROM items WHERE UPPER(TRIM(barcode))=UPPER(?) OR UPPER(TRIM(code))=UPPER(?)
-    OR UPPER(TRIM(json_extract(details,'$.barcode')))=UPPER(?) LIMIT 1`).get(refCode, refCode, refCode) as any;
-  if (it) {
-    let d: Record<string, any> = {};
-    try { d = JSON.parse(it.details || '{}'); } catch {}
-    const gw = Number(d.jw_gw ?? d.jw_weight ?? 0);
-    const less = Number(d.jw_less ?? 0);
-    const nw = Number(d.jw_nw ?? (gw ? Math.max(0, gw - less) : (it.stock || 0)));
-    const pure = Number(d.jw_pure ?? (nw * (Number(d.jw_purity || 100) / 100)));
-    const jwObj = {
-      sets: 1, rate: Number(it.sale_rate || 0), gross: gw, purityUnit: d.jw_purity_unit || '%', purity: Number(d.jw_purity || 100),
-      testing: 0, diamond: d.jw_diamond || 'No', diamondPcs: 0, diamondWt: 0, diamondAmt: 0, lessWeight: 'Both',
-      stoneYes: d.jw_stone || 'No', stonePcs: 0, stoneUnit: 'Gm', stone: less, stoneAmt: 0, stones: [],
-      makingUnit: d.jw_making_unit || '%', making: Number(d.jw_making || 5), polishUnit: d.jw_polish_unit || '%', polish: Number(d.jw_polish || 0),
-      extra: 0, discUnit: 'All', disc: 0, lessBy: 0, description: it.name, narration: '',
-      orderNo: '', advance: 0, metalAdvance: 0, oRate: 0, tray: d.jw_tray || '',
-      sMakingUnit: d.jw_making_unit || 'GM', sMaking: Number(d.jw_making || 5), sPurityUnit: d.jw_purity_unit || '%', sPurity: Number(d.jw_purity || 100),
-      sPolishUnit: d.jw_polish_unit || '%', sPolish: Number(d.jw_polish || 0), sExtra: 0, mrp: Number(it.mrp || 0), sDiamondAmt: 0, stoneRate: 0, photo: 'No',
-      stoneWt: less, net: nw, pure, polishWt: 0, metalAmt: nw * Number(it.sale_rate || 0), makingAmt: 0, amount: nw * Number(it.sale_rate || 0), sAmount: nw * Number(it.sale_rate || 0),
-      ref: refCode, metal: (d.jw_metal || 'SILVER').toUpperCase(),
-    };
-    return {
-      item_id: it.id, item_name: it.name, ref: refCode,
-      sets: 1, gross: r3(gw), net: r3(nw), pure: r3(pure),
-      jw: JSON.stringify(jwObj), supplier: 'ITEM MASTER', invoice: 'INITIAL', inv_date: ''
-    };
-  }
-  return null;
+  return itemMasterRef(refCode);
 }));
 /** Next Ref for a prefix (first letters of the item, e.g. LOCKET → LO001137). */
 app.get('/api/jewel/next-ref', h((req) => {

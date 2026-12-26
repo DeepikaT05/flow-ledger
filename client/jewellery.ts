@@ -165,7 +165,8 @@ export async function pickJewelItem(initial: string): Promise<(Item & { ref?: Jw
       }
       findRef(cleanCode).then((r) => {
         const it = r && rows.find((i) => i.id === r.item_id);
-        if (r && it) { refHit = r; pop.close(it); } else toast(`No item or Ref. "${cleanCode.toUpperCase()}" in stock`, true);
+        // No ref in the answer: only the item was scanned, not a piece.
+        if (r && it) { refHit = r.ref ? r : null; pop.close(it); } else toast(`No item or Ref. "${cleanCode.toUpperCase()}" in stock`, true);
       });
       return true;
     },
