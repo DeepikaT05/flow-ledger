@@ -77,6 +77,7 @@ export interface PopOpts<T> {
   extra?: string;              // text shown next to the find box, e.g. "Total : 21"
   extraHtml?: string;          // custom HTML next to find box (buttons, etc)
   initial?: string;            // text already typed by the user
+  prefill?: string;            // text shown in the find box that does not filter until the user types
   /** Extra keys. Return true when handled; return a row to select it. */
   onKey?: (k: string, cur: T | undefined, api: PopApi<T>) => boolean | void;
   /** When Enter is pressed but no items match the filter */
@@ -130,6 +131,7 @@ export function popList<T extends Record<string, any>>(o: PopOpts<T>): Promise<T
     let view = all;
     let sel = 0;
     let done = false;
+    let untouched = !!o.prefill;
     const current = () => view[sel];
     const finish = (v: T | null) => { if (done) return; done = true; w.close(); resolve(v); };
 
@@ -142,7 +144,7 @@ export function popList<T extends Record<string, any>>(o: PopOpts<T>): Promise<T
       if (o.detail) detail.innerHTML = o.detail(current());
     }
     function filter() {
-      const q = input.value.trim().toLowerCase();
+      const q = untouched ? '' : input.value.trim().toLowerCase();
       view = !q ? all : [
         ...all.filter((r) => o.search(r).toLowerCase().startsWith(q)),
         ...all.filter((r) => !o.search(r).toLowerCase().startsWith(q) && o.search(r).toLowerCase().includes(q)),
@@ -157,7 +159,7 @@ export function popList<T extends Record<string, any>>(o: PopOpts<T>): Promise<T
       current,
     };
 
-    input.addEventListener('input', filter);
+    input.addEventListener('input', () => { untouched = false; filter(); });
     table.addEventListener('click', (e) => {
       const tr = (e.target as HTMLElement).closest('tr[data-i]') as HTMLElement | null;
       if (tr) { sel = Number(tr.dataset.i); render(); input.focus(); }
@@ -177,7 +179,7 @@ export function popList<T extends Record<string, any>>(o: PopOpts<T>): Promise<T
     wrap.addEventListener('click', handleActionClick);
     w.el.querySelector('.win-foot')?.addEventListener('click', handleActionClick);
 
-    if (o.initial) { input.value = o.initial; filter(); } else render();
+    if (o.initial) { input.value = o.initial; untouched = false; filter(); } else { input.value = o.prefill ?? ''; render(); }
     setTimeout(() => { input.focus(); input.select(); }, 0);
 
     w.onKey = (_e, k) => {

@@ -146,14 +146,18 @@ const TOOL_TYPE: Record<string, string> = { SALE: 'SALE', PURC: 'PURCHASE', SC: 
 
 // ------------------------------------------------------------------ pickers
 /** LEDGERS popup — two-column party list with balances and the party detail panel. */
-export async function pickParty(initial = '', group?: string): Promise<Ledger | null> {
+export async function pickParty(initial = '', group?: string, current?: Ledger | null): Promise<Ledger | null> {
   // group: e.g. 'Cash-in-hand,Bank Accounts' for a contra entry.
   const load = () => api<Ledger[]>(`/ledgers${group ? `?group=${encodeURIComponent(group)}` : ''}`);
   let rows = await load();
   let balanceOnly = false;
-  const show = (all: Ledger[]) => (balanceOnly ? all.filter((l) => Math.abs(l.balance) > 0.004) : all);
+  // current: the party already on the bill (alteration). It comes first, with its name in "Name ? >>".
+  const show = (all: Ledger[]) => {
+    const list = balanceOnly ? all.filter((l) => Math.abs(l.balance) > 0.004) : all;
+    return current ? [...list.filter((l) => l.id === current.id), ...list.filter((l) => l.id !== current.id)] : list;
+  };
   return popList<Ledger>({
-    title: 'LEDGERS', rows: show(rows), findLabel: 'Name ? >>', full: true, showHeader: false, initial,
+    title: 'LEDGERS', rows: show(rows), findLabel: 'Name ? >>', full: true, showHeader: false, initial, prefill: current?.name.toUpperCase(),
     search: (r) => r.name,
     cols: [
       { title: 'Name', get: (r) => r.name.toUpperCase(), width: '50%' },
@@ -172,7 +176,7 @@ export async function pickParty(initial = '', group?: string): Promise<Ledger | 
       if (k === 'F2') { if (!allowed('ledger.add', 'New Ledger')) return true; ledgerForm().then(async (l) => { if (l) { rows = await load(); pop.setRows(show(rows)); } }); return true; }
       if (k === 'F3' && cur) { if (!allowed('ledger.list', 'Edit Ledger')) return true; ledgerForm(cur).then(async (l) => { if (l) { rows = await load(); pop.setRows(show(rows)); } }); return true; }
       if (k === 'F10') { balanceOnly = !balanceOnly; pop.setRows(show(rows)); return true; }
-      if (k === 'F7') { balanceOnly = false; pop.setRows(rows); return true; }
+      if (k === 'F7') { balanceOnly = false; pop.setRows(show(rows)); return true; }
       if (k === 'F4' || k === 'F8') {
         if (cur && allowed(k === 'F4' ? 'report.ledger' : 'report.outstanding:receivable', k === 'F4' ? 'Ledger statement' : 'Outstanding')) import('./reports.ts').then((m) => m.ledgerStatement(cur)).catch((e) => toast((e as Error).message, true));
         return true;
@@ -454,7 +458,8 @@ async function chooseBatch(item: Item, style: string): Promise<Batch | null> {
 }
 
 // ------------------------------------------------------------------ the screen
-export async function saleEntry(type = 'SALE', billId?: number) {
+/** `onClose` runs when this window closes, so the list it was opened from can reload. */
+export async function saleEntry(type = 'SALE', billId?: number, onClose?: () => void) {
   const [company, modes] = await Promise.all([api<any>('/company'), api<Ledger[]>('/payment-modes')]);
   // JEWELLERY business: weight-based grid + DESCRIPTION window instead of batch / expiry / qty.
   const jewel = isJewellery(company.business_type);
@@ -485,8 +490,14 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   const storeAware = !isPurchase(type);
   let store: StoreRef = MAIN_STORE;
   let storeChosen = false;
+  // Altering a saved sale follows MARG's order: Party Name → LEDGERS → SURE → Patient → Date → Load Rates → items.
+  const altFlow = !!billId && !isPurchase(type) && !refEntry;
+  let askRates = false;             // the party was changed: ask "Load Rates" after the date
+  let origNet: number | null = null;
 
   const w = openWin(ENTRY_TITLE[type], 'full', '');
+  w.onClose = onClose;
+  if (altFlow) w.el.classList.add('sale-alter');
   w.el.classList.add('marg');
   const screen = h('div', { class: 'marg-screen' });
   const bar = margBar(ENTRY_TITLE[type]);
@@ -512,10 +523,11 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       </div>
     </div>` : `
     <div class="marg-head">
-      <label>Name</label><input class="val" data-f="name" readonly style="cursor:pointer" title="Click or press F4 / Enter to change Party">
+      <label>${altFlow ? 'Party Name' : 'Name'}</label><input class="val" data-f="name" readonly style="cursor:pointer" title="Click or press F4 / Enter to change Party">
       <label>Date</label><input class="val date" data-f="date" size="10" maxlength="10" autocomplete="off">
       <label>Bill No.</label><div><input class="val" data-f="no" size="10"> <span style="color:var(--marg-lbl)">M.R.:</span> <input class="val" data-f="mr" readonly size="10"></div>
       <label>Type</label><div style="display:flex;gap:6px;align-items:center;"><input class="val" data-f="type" readonly style="flex:1;min-width:75px;">${!isPurchase(type) ? `<select class="val" data-f="rateType" title="Party Selling Rate (A/B)" style="width:92px;font-weight:700;"><option value="">Default</option><option value="A">Rate A</option><option value="B">Rate B</option></select>` : ''}</div>
+      ${altFlow ? '<label>Patient F2</label><input class="val" data-f="patient" autocomplete="off" spellcheck="false" style="text-transform:uppercase"><label>Address</label><input class="val" data-f="paddr" readonly tabindex="-1">' : ''}
     </div>`}
     <div class="marg-rows"><table class="marg-grid${jewel ? ' jw-grid-bill' : ''}"><thead><tr>
       ${jewel ? JW_COLS.map((c) => `<th class="${c.num ? 'n' : ''}" style="width:${c.w}">${c.label}</th>`).join('') : GRID_COLS.map((c) => `<th class="${c.num ? 'n' : ''}${c.center ? ' c' : ''}" style="width:${c.w};${c.center ? 'text-align:center;' : ''}">${c.key === 'rate' && isPurchase(type) ? 'P.RATE' : c.label}</th>`).join('')}
@@ -535,6 +547,16 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   const $ = (s: string) => screen.querySelector(s) as HTMLInputElement;
   const nameI = $('[data-f=name]'), dateI = $('[data-f=date]'), noI = $('[data-f=no]'), mrI = $('[data-f=mr]'), typeI = $('[data-f=type]');
   nameI.addEventListener('click', () => { partyStep(); });
+  const patI = $('[data-f=patient]') as HTMLInputElement | null, paddrI = $('[data-f=paddr]') as HTMLInputElement | null;
+  /** The bill prints the patient / walk-in name as the buyer, so only a Cash bill can take one here. */
+  const showPatient = () => {
+    if (!patI || !paddrI) return;
+    patI.value = walkin.name;
+    patI.readOnly = party?.group_name !== 'Cash-in-hand';
+    patI.title = patI.readOnly ? 'Only a Cash bill takes a patient / walk-in name' : '';
+    paddrI.value = (walkin.address || (patI.readOnly ? party?.address : '') || '').toUpperCase();
+  };
+  patI?.addEventListener('input', () => { walkin.name = patI.value.trim().toUpperCase(); dirty = true; });
   const rateTypeI = screen.querySelector('[data-f=rateType]') as HTMLSelectElement | null;
   let billRateType: '' | 'A' | 'B' = '';
   const itemRateFor = (it: Item, fallback?: number): number => {
@@ -741,7 +763,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   function confirmPartyChangeSure(): Promise<boolean> {
     return new Promise((resolve) => {
       const pw = openWin('WANT TO CHANGE PARTY', 'small');
-      pw.el.classList.add('marg');
+      pw.el.classList.add('marg', 'sb-bare');
       pw.el.classList.remove('small');
       pw.el.style.border = 'none';
       pw.el.style.background = 'transparent';
@@ -792,7 +814,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
   function confirmSaveBillPop(): Promise<'save' | 'exit'> {
     return new Promise((resolve) => {
       const pw = openWin('SAVE BILL', 'small');
-      pw.el.classList.add('marg');
+      pw.el.classList.add('marg', 'sb-bare');
       pw.el.classList.remove('small');
       pw.el.style.border = 'none';
       pw.el.style.background = 'transparent';
@@ -842,21 +864,25 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     if (busy) return;
     busy = true;
     try {
-      const l = await pickParty();
-      if (!l) { dateI.focus(); return; }
+      const l = await pickParty('', undefined, editing ? party : null);
+      if (!l) { (altFlow ? nameI : dateI).focus(); return; }
       const isPartyChange = Boolean(editing && party && l.id !== party.id);
-      let reloadRates = true;
+      // The saved bill keeps its own rates unless Load Rates is answered Yes.
+      let reloadRates = !editing;
       if (isPartyChange) {
+        nameI.value = l.name.toUpperCase();   // the new party already shows behind the SURE box
         const sure = await confirmPartyChangeSure();
         if (!sure) {
+          nameI.value = party!.name.toUpperCase();
           toast('Party change cancelled');
-          dateI.focus();
+          (altFlow ? nameI : dateI).focus();
           return;
         }
-        reloadRates = rows.some((x) => x.item_id) ? await askLoadRates() : false;
+        if (altFlow) askRates = rows.some((x) => x.item_id);
+        else reloadRates = rows.some((x) => x.item_id) ? await askLoadRates() : false;
       }
       setParty(l, reloadRates);
-      if (isPartyChange && !isPurchase(type) && type === 'SALE') {
+      if (isPartyChange && !altFlow && !isPurchase(type) && type === 'SALE') {
         setBar('GST INVOICE ALTERATION');
       }
       if (l.group_name === 'Cash-in-hand') {
@@ -865,6 +891,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       } else {
         walkin = { name: '', gstin: '', mobile: '', address: '' };
       }
+      showPatient();
       if (!noI.value) noI.value = (await api<{ no: string }>(`/bills/next-no?type=${type}`)).no;
       if (jewel) {
         // MARG jewellery: a purchase shows PARTY HISTORY; a sale goes straight to the items.
@@ -876,12 +903,13 @@ export async function saleEntry(type = 'SALE', billId?: number) {
           metalBal = await partyMetal(l.id).catch(() => metalBal);
         }
         renderRows();
+        if (altFlow) { patI!.focus(); patI!.select(); return; }
         if (editing && rows.some((x) => x.item_id)) { focusCell(0, 'name'); return; }
         if (refEntry && pnoI) { pnoI.focus(); pnoI.select(); } else focusCell(0, 'name');
         return;
       }
       let partyMR: Salesman | null = null;
-      if (l.details) {
+      if (l.details && (!editing || isPartyChange)) {
         try {
           const pDet = JSON.parse(l.details);
           if (pDet.mr_id || pDet.mr_name) {
@@ -893,9 +921,21 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       const m = partyMR || (editing ? mr : await pickMR());
       if (m) { mr = m; mrI.value = m.name; }
       renderRows();
+      if (altFlow) { patI!.focus(); patI!.select(); return; }
       if (editing && rows.some((x) => x.item_id)) { focusCell(0, 'name'); return; }
       if (refEntry && pnoI) { pnoI.focus(); pnoI.select(); } else focusCell(0, 'name');
     } finally { busy = false; }
+  }
+
+  /** After a changed party: CHANGE → Load Rates : No / Yes, then the title turns to GST INVOICE ALTERATION. */
+  async function loadRatesStep() {
+    if (!askRates) return;
+    askRates = false;
+    if (await askLoadRates()) {
+      if (rows.some((r) => r.item_id && !r.jw)) await reapplyRateType();
+      else toast('Jewellery lines keep the rate and making of the bill — change them on the line');
+    }
+    if (type === 'SALE') setBar('GST INVOICE ALTERATION');
   }
 
   /** SALE RETURN: Party No. → Dt → BILL DETAILS → the returned bill's items. */
@@ -1368,6 +1408,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       // pending on the party's account (credit sale).
       if (!modes.length) { resolve('saved'); return; }
       const amountOf = (id: number) => payments.find((x) => x.ledger_id === id)?.amount ?? 0;
+      // A saved bill opens on the mode it was paid by: Cash if it has an amount, else the first that has.
+      if (editing) sel = Math.max(0, [modes.findIndex((m) => m.group_name === 'Cash-in-hand' && amountOf(m.id)), modes.findIndex((m) => amountOf(m.id))].find((x) => x >= 0) ?? 0);
 
       let done = false;
       let confirmingSave = false;
@@ -1550,7 +1592,9 @@ export async function saleEntry(type = 'SALE', billId?: number) {
       return;
     }
 
-    const adjOk = await billAdjustmentsWindow();
+    await loadRatesStep();
+    // Only the party changed: straight to MODE OF PAYMENT. A changed bill value asks the adjustments again.
+    const adjOk = (origNet != null && Math.abs(totals().net - origNet) < 0.005) || await billAdjustmentsWindow();
     if (!adjOk) { focusCell(Math.max(0, rows.length - 1), 'name'); return; }
 
     const r = await paymentWindow();
@@ -1744,6 +1788,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
         });
         return true;
       }
+      if (k === 'F2' && patI) { patI.focus(); patI.select(); return true; }
       if (ri < 0 || !rows[ri]?.item_id) {
         saleEntry(type);
         return true;
@@ -1774,6 +1819,15 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     if (k === '*') { switchType('SALE_RETURN'); return true; }
 
     // header fields
+    if (altFlow && t === dateI && k === 'Enter') {
+      if (!checkDate()) return true;
+      dirty = true;
+      loadRatesStep().then(() => focusCell(0, 'name'));
+      return true;
+    }
+    if (patI && t === patI && (k === 'Enter' || k === 'ArrowDown')) { dateI.focus(); dateI.select(); return true; }
+    if (patI && t === patI && k === 'ArrowUp') { nameI.focus(); return true; }
+    if (altFlow && t === nameI && k === 'ArrowDown') { focusCell(0, 'name'); return true; }
     if (t === dateI && k === 'Enter') { if (!checkDate()) return true; dirty = true; party ? noI.focus() : partyStep(); return true; }
     if (t === nameI && (k === 'Enter' || k.length === 1)) { partyStep(); return true; }
     if (t === noI && (k === 'ArrowLeft' || k === 'ArrowUp')) { nameI.focus(); return true; }
@@ -1888,7 +1942,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     return margConfirm('Exit W/o Save', false);
   };
   w.setFoot('<span><b>Enter</b>-Next</span><span><b>F4</b>-Party</span><span><b>←</b>-Bill No.</span><span><b>Ctrl+W/End/F10</b>-Save</span><span><b>Ctrl+Del</b>-Delete Row</span>' +
-    '<span><b>F2</b>-New Bill</span>' + (storeAware ? '<span><b>Alt+S</b>-Store</span>' : '') + '<span><b>F11</b>-Return Cash</span><span><b>Alt+F10</b>-Profit</span><span><b>Esc</b>-Exit</span>');
+    (altFlow ? '<span><b>F2</b>-Patient</span>' : '<span><b>F2</b>-New Bill</span>') + (storeAware ? '<span><b>Alt+S</b>-Store</span>' : '') + '<span><b>F11</b>-Return Cash</span><span><b>Alt+F10</b>-Profit</span><span><b>Esc</b>-Exit</span>');
   setBar(billId ? `${FOOT_LABEL[type] ?? type} ALTERATION` : ENTRY_TITLE[type]);
 
   if (billId) {
@@ -1902,6 +1956,8 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     setParty(await api<Ledger>(`/ledgers/${b.party_id}`));
     origPartyId = b.party_id;
     walkin = { name: b.walkin_name ?? '', gstin: b.walkin_gstin ?? '', mobile: b.walkin_mobile ?? '', address: b.walkin_address ?? '' };
+    showPatient();
+    origNet = altFlow ? Number(b.net) : null;
     if (pnoI) pnoI.value = b.ref_no ?? '';
     if (pdtI) pdtI.value = b.ref_date ? dmy(b.ref_date) : '';
     if (isRet) {
@@ -1940,7 +1996,7 @@ export async function saleEntry(type = 'SALE', billId?: number) {
     }
     dirty = false;
     renderRows();
-    focusCell(0, 'name');
+    if (altFlow) nameI.focus(); else focusCell(0, 'name');
   } else {
     dateI.value = dmy(today());
     if (pdtI) pdtI.value = dmy(today());

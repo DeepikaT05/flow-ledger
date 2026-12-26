@@ -27,7 +27,8 @@ const BUTTONS: [string, number, string][] = [
 
 /**
  * Shows bill `list[index]`. Next / Previous walk the list (the bills of the book it was
- * opened from). `onChange` runs after a delete so the book can reload.
+ * opened from). `onChange` runs after a delete, and when a bill opened with Modify closes,
+ * so the book can reload.
  */
 export async function billAlteration(list: BillRef[], index: number, onChange?: () => void) {
   let i = index;
@@ -83,7 +84,7 @@ export async function billAlteration(list: BillRef[], index: number, onChange?: 
     screen.innerHTML = `
       <div class="bv-main">
         <div class="marg-head">
-          <label>Name</label><div class="v">${esc((b.walkin_name || b.party).toUpperCase())}</div>
+          <label>${b.type.startsWith('PURCHASE') ? 'Name' : 'Party Name'}</label><div class="v">${esc((b.walkin_name || b.party).toUpperCase())}</div>
           <label>Date</label><div class="v">${dmy(b.date)}</div>
           <label>${b.type === 'PURCHASE' || b.type === 'PURCHASE_CHALLAN' || b.type === 'SALE_RETURN' ? 'Entry No.' : 'Bill No.'}</label><div class="v">${esc(b.no)}${b.ref_no ? ` <span class="mr">${b.type === 'PURCHASE' || b.type === 'PURCHASE_CHALLAN' ? 'Invoice No' : 'Party No'}: <b>${esc(b.ref_no)}</b>${b.ref_date ? ` &nbsp;Dt: <b>${dmy(b.ref_date)}</b>` : ''}</span>` : ' <span class="mr">M.R.: </span>'}</div>
           <label>Type</label><div class="v">${esc(b.sale_type ?? 'LOCAL')}</div>
@@ -202,7 +203,7 @@ export async function billAlteration(list: BillRef[], index: number, onChange?: 
       case 'amend':
         if (!canAction(`bill.list:${b.type}`)) { denied('modify bills'); return; }
         w.close();
-        (await import('./sale.ts')).saleEntry(b.type, b.id);
+        (await import('./sale.ts')).saleEntry(b.type, b.id, onChange);
         return;
       case 'print': {
         const n = await margNumber('No. of Copies', 1);

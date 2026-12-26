@@ -3,8 +3,9 @@
 // REMARK / VOUCHER TOTAL footer, the Voucher Detail panel and the "0994 PRINTING" box.
 // Day book shows everything that happened (sales cash or credit, receipts, contra …);
 // sale book shows only the sales whose money has been received.
-import { api, esc, toast, h, today, money, drcr, openWin, confirmBox } from './ui.ts';
+import { api, esc, toast, h, today, money, drcr, openWin, confirmBox, fyStart } from './ui.ts';
 import { margBar, margPop } from './margui.ts';
+import { pleaseRelax } from './jewelrates.ts';
 import { pickParty } from './sale.ts';
 import { canAction, canDelete, NO_DELETE } from './session.ts';
 import { type Ledger } from './masters.ts';
@@ -333,8 +334,8 @@ interface SaleModifyFilter {
   ledger: Ledger | null; billType: SaleBillType; more: boolean; minAmt: string; maxAmt: string;
 }
 
-/** SALE BOOK → MODIFY dialog (Screenshot 1): No. ?, For, Period, From..To, Filter, Bill Type, More. */
-function saleModifyBox(from: string, to: string): Promise<SaleModifyFilter | null> {
+/** SALE BOOK → MODIFY dialog (Screenshot 1): No. ?, For, Period, From..To, Filter, Bill Type, More. "All Time" = the open financial year. */
+function saleModifyBox(from: string, to: string, fy: string): Promise<SaleModifyFilter | null> {
   return new Promise((resolve) => {
     const p = margPop('MODIFY', '<span><b>Enter</b>-Next</span><span><b>Esc</b>-Exit</span>', '470px');
     const box = h('div', { class: 'sb-modify' });
@@ -342,7 +343,7 @@ function saleModifyBox(from: string, to: string): Promise<SaleModifyFilter | nul
       <div class="sb-mod-grid">
         <span>No. ?</span><span>:</span><input data-f="no" placeholder="All Bills" class="sb-mod-no">
         <span>For</span><span>:</span><select data-f="for"><option>Edit</option><option>View</option><option>Delete</option></select>
-        <select data-f="preset"><option value="custom">Custom</option><option value="today">Today</option><option value="month">This Month</option><option value="year">This Year</option></select><span>:</span><input data-f="from" value="${dmy(from)}" class="sb-mod-dt">
+        <select data-f="preset"><option value="custom">Custom</option><option value="today">Today</option><option value="month">This Month</option><option value="year">This Year</option><option value="all">All Time</option></select><span>:</span><input data-f="from" value="${dmy(from)}" class="sb-mod-dt">
         <span class="r">To</span><span>:</span><input data-f="to" value="${dmy(to)}" class="sb-mod-dt">
         <span>Filter</span><span>:</span><select data-f="filter"><option value="ALL">All Ledger</option><option value="ONE">Selected Ledger</option></select>
         <span>Bill Type</span><span>:</span><select data-f="btype"><option value="ALL">All</option><option value="CASH">Cash</option><option value="CREDIT">Credit</option><option value="COUNTER_SALE">Counter Sale</option><option value="SALE_CHALLAN">Sale Challan</option><option value="SALE_RETURN">Sale Return</option></select>
@@ -377,6 +378,9 @@ function saleModifyBox(from: string, to: string): Promise<SaleModifyFilter | nul
         const y = Number(t.slice(0, 4)), m = Number(t.slice(5, 7));
         fromI.value = dmy(`${m < 4 ? y - 1 : y}-04-01`);
         toI.value = dmy(t);
+      } else if (preS.value === 'all') {
+        fromI.value = dmy(fy);
+        toI.value = `31-03-${Number(fy.slice(0, 4)) + 1}`;
       }
     });
     moreS.addEventListener('change', () => {
@@ -407,6 +411,8 @@ function saleModifyBox(from: string, to: string): Promise<SaleModifyFilter | nul
       const el = document.activeElement as HTMLElement;
       const i = fields.indexOf(el);
       if (k === 'Enter') {
+        // A ready-made period has filled both dates already: go on to Filter.
+        if (el === preS && preS.value !== 'custom') { filtS.focus(); return true; }
         if (i >= 0 && i < fields.length - 1) {
           fields[i + 1].focus();
           (fields[i + 1] as HTMLInputElement).select?.();
@@ -430,7 +436,8 @@ async function saleBookScreen(saleFilter: SaleModifyFilter) {
   const modeFor = saleFilter.modeFor;
   const minAmt = saleFilter.more ? saleFilter.minAmt : '';
   const maxAmt = saleFilter.more ? saleFilter.maxAmt : '';
-  const company = await api<any>('/company');
+  const relaxed = pleaseRelax();
+  const company = await api<any>('/company').catch((e) => { relaxed(); throw e; });
 
   const w = openWin(`SALE AS ON ${dmy(to)}`, 'full', '');
   w.el.classList.add('marg');
@@ -442,7 +449,7 @@ async function saleBookScreen(saleFilter: SaleModifyFilter) {
   let allRows: Row[] = [];
   let rows: Row[] = [];
   let sel = 0;
-  let showDetail = false;
+  let showDetail = true;
   let sortMode: 'DATE' | 'PARTY' | 'AMOUNT' | 'NO' = 'DATE';
 
   const exportCsvNow = () => {
@@ -532,7 +539,9 @@ async function saleBookScreen(saleFilter: SaleModifyFilter) {
   }
 
   function draw() {
-    setBarTitle(`SALE AS ON ${dmy(to)}${ledger ? ` - ${ledger.name.toUpperCase()}` : ''}${billType !== 'ALL' ? ` [${billType}]` : ''}`);
+    // MARG shows the date of the last bill in the list, not the end of the period asked for.
+    const asOn = allRows.reduce((d, r) => (r.date > d ? r.date : d), '') || to;
+    setBarTitle(`SALE AS ON ${dmy(asOn)}${ledger ? ` - ${ledger.name.toUpperCase()}` : ''}${billType !== 'ALL' ? ` [${billType}]` : ''}`);
     rowsBox.innerHTML = rows.length ? rows.map((r, i) => {
       const mobileCol = r.walkin_mobile || (r.party.toUpperCase() === 'CASH' ? 'CASH' : r.party.toUpperCase());
       const patientCol = r.walkin_name || (r.walkin_mobile ? r.party.toUpperCase() : '');
@@ -567,7 +576,10 @@ async function saleBookScreen(saleFilter: SaleModifyFilter) {
     draw();
   }
 
+  let loaded = false;
+  /** Reload the list. The cursor starts on the last bill and afterwards stays on the bill it was on. */
   async function load() {
+    const keep = rows[sel]?.source_id;
     const qs = new URLSearchParams({ from, to, billType });
     if (ledger) qs.set('ledger', String(ledger.id));
     if (billNoFilter) qs.set('billNo', billNoFilter);
@@ -575,7 +587,11 @@ async function saleBookScreen(saleFilter: SaleModifyFilter) {
     if (maxAmt) qs.set('maxAmt', maxAmt);
     try {
       allRows = await api<Row[]>(`/reports/sale-book?${qs.toString()}`);
+      if (!loaded) sel = Math.max(0, allRows.length - 1);
+      loaded = true;
       applyFind();
+      const at = rows.findIndex((r) => r.source_id === keep);
+      if (at >= 0 && at !== sel) { sel = at; draw(); }
     } catch (e) {
       toast((e as Error).message || 'Could not load Sale Book', true);
       allRows = [];
@@ -614,7 +630,7 @@ async function saleBookScreen(saleFilter: SaleModifyFilter) {
     if (modeFor === 'Delete' && !directEdit) { remove(r); return; }
     if (directEdit) {
       if (!canAction(`bill.list:${r.vtype}`)) { toast('Access denied — your role cannot modify bills', true); return; }
-      import('./sale.ts').then((m) => m.saleEntry(r.vtype, r.source_id));
+      import('./sale.ts').then((m) => m.saleEntry(r.vtype, r.source_id, () => load()));
       return;
     }
     const bills = [...new Map(rows.map((x) => [x.source_id, { id: x.source_id, type: x.vtype }])).values()];
@@ -653,7 +669,7 @@ async function saleBookScreen(saleFilter: SaleModifyFilter) {
   w.el.querySelector('.win-foot')?.addEventListener('click', (e) => {
     const txt = (e.target as HTMLElement).closest('span')?.textContent || '';
     if (txt.includes('Detail')) toggleDetail();
-    else if (txt.includes('Sale')) import('./sale.ts').then((m) => m.saleEntry('SALE'));
+    else if (txt.includes('Sale')) import('./sale.ts').then((m) => m.saleEntry('SALE', undefined, () => load()));
     else if (txt.includes('Date')) periodBox('SALE BOOK', from, to, false).then((p) => { if (p) { from = p.from; to = p.to; load(); } });
     else if (txt.includes('Index')) cycleSort();
     else if (txt.includes('Edit') && rows[sel]) openBill(rows[sel], true);
@@ -670,7 +686,7 @@ async function saleBookScreen(saleFilter: SaleModifyFilter) {
     if (k === 'Home' || k === 'Ctrl+Home') { sel = 0; draw(); return true; }
     if (k === 'End' || k === 'Ctrl+End') { sel = Math.max(0, rows.length - 1); draw(); return true; }
     if (k === 'F2' || k === 'Tab') { toggleDetail(); return true; }
-    if (k === 'F3') { import('./sale.ts').then((m) => m.saleEntry('SALE')); return true; }
+    if (k === 'F3') { import('./sale.ts').then((m) => m.saleEntry('SALE', undefined, () => load())); return true; }
     if (k === 'F4') { periodBox('SALE BOOK', from, to, false).then((p) => { if (p) { from = p.from; to = p.to; load(); } }); return true; }
     if (k === 'F5') { cycleSort(); return true; }
     if (k === 'F6' && rows[sel]) { toast(`${rows[sel].no} · ${rows[sel].mode} · Print: ${rows[sel].print_count ?? 0} · Mod: ${rows[sel].modify_count ?? 0}`); return true; }
@@ -686,7 +702,7 @@ async function saleBookScreen(saleFilter: SaleModifyFilter) {
     return false;
   };
 
-  await load();
+  await load().finally(relaxed);
 }
 
 // ------------------------------------------------------------------ the screen
@@ -694,7 +710,8 @@ export async function bookScreen(kind: Kind) {
   const title = kind === 'DAY' ? 'DAY BOOK' : 'SALE BOOK';
   const t = today();
   if (kind === 'SALE') {
-    const saleFilter = await saleModifyBox(t, t);
+    const co = await api<any>('/company').catch(() => null);
+    const saleFilter = await saleModifyBox(t, t, /^\d{4}-/.test(co?.fy_start ?? '') ? co.fy_start : fyStart());
     if (!saleFilter) return;
     return saleBookScreen(saleFilter);
   }

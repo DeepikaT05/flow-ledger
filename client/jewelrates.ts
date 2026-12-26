@@ -477,7 +477,7 @@ function lineText(l: Line, cols: Col[], width: number): string {
 }
 
 /** "Please Relax" while the report is worked out. */
-function pleaseRelax() {
+export function pleaseRelax() {
   const el = h('div', { class: 'jr-relax' }, '<span>Please Relax</span>');
   document.body.append(el);
   return () => el.remove();

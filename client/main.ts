@@ -35,7 +35,8 @@ const ACTIONS: Record<string, (arg?: string) => unknown> = {
   'company.change': () => switchCompany(),
   'master.stats': () => masterStats(),
   'bill.new': (t) => saleEntry(t!),
-  'bill.list': (t) => billList(t!),
+  // Modify Bill / Alt+M / Ctrl+F3 on sales: the same MODIFY box and SALE AS ON list as Sales Book.
+  'bill.list': (t) => (t === 'SALE' ? bookScreen('SALE') : billList(t!)),
   'voucher.new': (t) => receiptEntry(t as VType),
   'voucher.list': (t) => voucherList(t!),
   'voucher.menu': () => voucherMenu(),

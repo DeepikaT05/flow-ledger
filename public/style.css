@@ -650,6 +650,9 @@ body.boot #bootfoot { display: flex; justify-content: space-between; align-items
 /* ---------- MARG Party Change <SURE>, Load Rates, and SAVE BILL confirm popups */
 .sb-sure-pop { background: #c83755; color: #fff; padding: 22px 26px; font-family: "Courier New", Consolas, monospace; font-size: 18px; font-weight: bold; border: 2px solid #8c1f37; box-shadow: 10px 10px 0 rgba(0,0,0,.45); display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 .sb-sure-pop input { width: 96px; background: #1e4a2c; color: #fff; border: 1px solid #d5e6d8; padding: 2px 8px; font-family: inherit; font-size: 18px; font-weight: bold; text-transform: uppercase; letter-spacing: 1px; outline: none; }
+.win.sb-bare > .win-title { display: none !important; }
+.win.marg .sb-sure-pop input:focus, .win.marg.sale-alter .marg-head input:focus { background: #1e4a2c; color: #fff; }
+.win.marg.sale-alter .marg-head input[data-f=patient], .win.marg.sale-alter .marg-head input[data-f=paddr] { font-size: 17px; }
 .sb-load-rates { background: #c4dce8; padding: 20px 26px 36px; font-family: "Courier New", Consolas, monospace; font-size: 18px; font-weight: bold; display: flex; align-items: center; gap: 16px; }
 .sb-load-rates select { font-family: inherit; font-size: 16px; font-weight: bold; padding: 2px 10px; min-width: 90px; }
 .sb-save-pop { background: #52796f; padding: 22px 26px; border: 2px solid #354f52; box-shadow: 10px 10px 0 rgba(0,0,0,.45); display: flex; gap: 18px; justify-content: center; }
