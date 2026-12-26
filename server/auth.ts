@@ -144,10 +144,10 @@ const permLabel = (k: string) => (k === SUPER ? 'SuperAdmin only' : PERMS.find((
 type Need = string[][];
 
 function billTypeOf(id: string) {
-  return (db.prepare('SELECT type, date FROM bills WHERE id=?').get(id) as { type: string; date: string } | undefined);
+  return (db.prepare('SELECT type, date FROM bills WHERE id=?').get(Number(id)) as { type: string; date: string } | undefined);
 }
 function voucherTypeOf(id: string) {
-  return (db.prepare('SELECT type, date FROM vouchers WHERE id=?').get(id) as { type: string; date: string } | undefined);
+  return (db.prepare('SELECT type, date FROM vouchers WHERE id=?').get(Number(id)) as { type: string; date: string } | undefined);
 }
 
 /** What a request needs. null = any logged-in user. `backdate` = the entry date to vet. */
@@ -238,8 +238,14 @@ const sessionOf = (req: Request) => sessions.get((req.headers.authorization ?? '
 
 /** Re-point `db` at this request's company. Handlers call it right before running (see `h`). */
 export function bindCompany(req: Request) {
-  const id = (req as unknown as { auth?: AuthCtx }).auth?.companyId;
-  if (id) useCompany(id);
+  const a = (req as unknown as { auth?: AuthCtx }).auth;
+  // The open company was deleted: company list, log out and admin calls must still work. Calls that
+  // read or write books were already refused (409) — they must never fall through to another company.
+  if (a?.companyId && !companyRow(a.companyId) && NO_COMPANY.test(req.path.replace(/^\/api/, ''))) {
+    a.companyId = a.yearId = undefined;
+    return;
+  }
+  if (a?.companyId) useCompany(a.companyId);
 }
 
 /** LIST OF COMPANIES → company chosen. Clears the year until SELECT TO EXECUTE. */
@@ -261,7 +267,15 @@ export function setSessionYear(req: Request, yearId: number) {
   }
 }
 
+/**
+ * Express also answers /USERS, /users/ and /%75sers as /users, but needsFor() compares the path as written —
+ * so any other spelling would skip the role check. Every route is plain lower case; only a scanned code may differ.
+ */
+const SCAN_PATH = /^\/(jewel\/ref|batches\/scan)\/[^/]+$/;
+const isPlainPath = (p: string) => SCAN_PATH.test(p) || !/[A-Z%]|\/\/|.\/$/.test(p);
+
 export function authMiddleware(req: Request, res: Response, next: NextFunction) {
+  if (!isPlainPath(req.path)) { res.status(404).json({ error: 'Not found' }); return; }
   if (PUBLIC.has(`${req.method} ${req.path}`)) return next();
   const token = (req.headers.authorization ?? '').replace(/^Bearer /, '');
   let s = sessions.get(token);

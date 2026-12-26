@@ -3,7 +3,7 @@ import { randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto
 import { DEFAULT_ROLES } from '../shared/perms.ts';
 import { menuPermsFromFeatures, leavesForAction } from '../shared/menuPerms.ts';
 import { USER_MENU, type MenuEntry } from '../client/menu.ts';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { initRestaurant } from './restaurantDb.ts';
 
@@ -537,6 +537,12 @@ CREATE TABLE IF NOT EXISTS user_ledger_shares (
   source_company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
   PRIMARY KEY (user_id, source_company_id)
 );
+-- Deleted by SuperAdmin. The data file stays in data/companies/, so a company can be restored.
+CREATE TABLE IF NOT EXISTS deleted_companies (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, company_code TEXT, file TEXT NOT NULL,
+  data TEXT NOT NULL,                       -- JSON: the companies row, its ledger shares and next ledger no.
+  deleted_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), deleted_by TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS company_ledger_sequences (
   company_id INTEGER PRIMARY KEY REFERENCES companies(id) ON DELETE CASCADE,
   next_ledger_num INTEGER NOT NULL DEFAULT 1001 CHECK (next_ledger_num >= 1001)
@@ -720,7 +726,7 @@ let currentCompanyId = 0;
 export function generateUniqueCompanyCode(): string {
   for (let attempt = 0; attempt < 200; attempt++) {
     const code = String(randomInt(100, 1000));
-    if (!sysDb.prepare('SELECT 1 FROM companies WHERE company_code=?').get(code)) return code;
+    if (!sysDb.prepare('SELECT 1 FROM companies WHERE company_code=? UNION ALL SELECT 1 FROM deleted_companies WHERE company_code=?').get(code, code)) return code;
   }
   throw new Error('Unable to allocate a unique 3-digit company_code');
 }
@@ -890,6 +896,55 @@ export function useCompany(id: number) {
   currentCompanyId = Number(c.id);
   db = companyDb(c);
   return c;
+}
+
+/**
+ * Id for a new company. A deleted company's id is never used again: users' Company access
+ * and open sessions keep ids, and must not start pointing at a different company.
+ */
+export const nextCompanyId = () =>
+  (sysDb.prepare('SELECT COALESCE(MAX(id),0)+1 AS id FROM (SELECT id FROM companies UNION ALL SELECT id FROM deleted_companies)').get() as { id: number }).id;
+
+interface DeletedCompany {
+  row: Record<string, string | number | null>; next_ledger_num: number | null;
+  shares: { target_company_id: number; source_company_id: number }[]; user_shares: number[];
+}
+
+/** Takes a company off the LIST OF COMPANIES. Its data file is left as it is, for restoreCompany(). */
+export function deleteCompany(c: CompanyRow, by: string) {
+  if (c.file === 'marg.db') throw new Error('This company is kept in the main system file (with users and roles), so it cannot be deleted');
+  runInDbTx(sysDb, 'sp_company_delete', () => {
+    const data: DeletedCompany = {
+      row: { ...c } as unknown as DeletedCompany['row'],
+      next_ledger_num: (sysDb.prepare('SELECT next_ledger_num AS n FROM company_ledger_sequences WHERE company_id=?').get(c.id) as { n: number } | undefined)?.n ?? null,
+      shares: sysDb.prepare('SELECT target_company_id, source_company_id FROM company_ledger_shares WHERE target_company_id=? OR source_company_id=?').all(c.id, c.id) as unknown as DeletedCompany['shares'],
+      user_shares: (sysDb.prepare('SELECT user_id FROM user_ledger_shares WHERE source_company_id=?').all(c.id) as { user_id: number }[]).map((x) => x.user_id),
+    };
+    sysDb.prepare('INSERT INTO deleted_companies (id,name,company_code,file,data,deleted_by) VALUES (?,?,?,?,?,?)')
+      .run(c.id, c.name, c.company_code, c.file, JSON.stringify(data), by);
+    sysDb.prepare('DELETE FROM companies WHERE id=?').run(c.id);   // shares and ledger sequence go with it (cascade)
+  });
+}
+
+/** Puts a deleted company back with the same id, code, data and ledger shares. */
+export function restoreCompany(id: number) {
+  const del = sysDb.prepare('SELECT file, data FROM deleted_companies WHERE id=?').get(id) as { file: string; data: string } | undefined;
+  if (!del) throw new Error('Deleted company not found');
+  // Opening a missing file would silently make an empty company.
+  if (!existsSync(join(dataDir, del.file))) throw new Error(`The data file of this company is missing on the server (data/${del.file})`);
+  const { row, shares, user_shares, next_ledger_num } = JSON.parse(del.data) as DeletedCompany;
+  runInDbTx(sysDb, 'sp_company_restore', () => {
+    const cols = Object.keys(row);
+    sysDb.prepare(`INSERT INTO companies (${cols.map((k) => `"${k}"`).join(',')}) VALUES (${cols.map(() => '?').join(',')})`).run(...Object.values(row));
+    if (next_ledger_num) sysDb.prepare('INSERT INTO company_ledger_sequences (company_id, next_ledger_num) VALUES (?,?)').run(id, next_ledger_num);
+    for (const s of shares) {
+      if (companyRow(s.target_company_id) && companyRow(s.source_company_id)) {
+        sysDb.prepare('INSERT OR IGNORE INTO company_ledger_shares (target_company_id, source_company_id) VALUES (?,?)').run(s.target_company_id, s.source_company_id);
+      }
+    }
+    for (const u of user_shares) sysDb.prepare('INSERT OR IGNORE INTO user_ledger_shares (user_id, source_company_id) SELECT id, ? FROM users WHERE id=?').run(id, u);
+    sysDb.prepare('DELETE FROM deleted_companies WHERE id=?').run(id);
+  });
 }
 
 export function activeCompanyId(): number {

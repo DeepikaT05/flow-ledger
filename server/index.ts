@@ -2,7 +2,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import type { SQLInputValue } from 'node:sqlite';
-import { db, sysDb, tx, sysLedger, SYS, dataDir, companyRow, companyDb, currentFy, hashPassword, generateUniqueCompanyCode, previewNextLedgerCodes, createLedgerAtomic, migrateCompanyAndLedgerCodes, activeCompanyId, type Row } from './db.ts';
+import { db, sysDb, tx, sysLedger, SYS, dataDir, companyRow, companyDb, currentFy, hashPassword, generateUniqueCompanyCode, previewNextLedgerCodes, createLedgerAtomic, migrateCompanyAndLedgerCodes, activeCompanyId, nextCompanyId, deleteCompany, restoreCompany, type Row } from './db.ts';
 import { registerTagPrint } from './tagprint.ts';
 import { registerRestaurantRoutes } from './restaurant.ts';
 import { initRestaurant, hasVouchers, RESTAURANT_BUSINESS, RESTAURANT_STYLE } from './restaurantDb.ts';
@@ -334,8 +334,8 @@ app.post('/api/companies', h((req) => {
   for (let attempt = 0; attempt < 20; attempt++) {
     companyCode = generateUniqueCompanyCode();
     try {
-      const r = sysDb.prepare('INSERT INTO companies (name,station,address1,address2,gstin,state,file,details,company_code) VALUES (?,?,?,?,?,?,?,?,?)')
-        .run(...f, file, JSON.stringify(det), companyCode);
+      const r = sysDb.prepare('INSERT INTO companies (id,name,station,address1,address2,gstin,state,file,details,company_code) VALUES (?,?,?,?,?,?,?,?,?,?)')
+        .run(nextCompanyId(), ...f, file, JSON.stringify(det), companyCode);
       newId = Number(r.lastInsertRowid);
       break;
     } catch (e) {
@@ -372,6 +372,34 @@ app.put('/api/companies/:id', h((req) => {
   companyDb(c).prepare('UPDATE company SET name=?,address1=?,address2=?,gstin=?,state=?,email=?,phone=? WHERE id=1')
     .run(c.company_code ? `${f[0]}-${c.company_code}` : f[0], f[2], f[3], f[4], f[5], det.email ?? '', det.phone ?? '');
   return { ok: true, company_code: c.company_code };
+}));
+/** SuperAdmin ▸ Companies ▸ Delete: what the company holds, and who would be left without any company. */
+const superOnly = (req: Request) => { if (!authOf(req).isSuper) throw new Error('Only SuperAdmin can delete or restore a company'); };
+app.get('/api/companies/:id/delete-info', h((req) => {
+  superOnly(req);
+  const c = companyRow(req.params.id);
+  if (!c) throw new Error('Company not found');
+  const d = companyDb(c), count = (t: string) => (d.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }).n;
+  const only_users = (sysDb.prepare('SELECT u.name FROM users u JOIN roles r ON r.id=u.role_id WHERE r.is_super=0 AND u.company_ids=? ORDER BY u.name')
+    .all(String(c.id)) as { name: string }[]).map((u) => u.name);
+  return { bills: count('bills'), vouchers: count('vouchers'), ledgers: count('ledgers WHERE is_system=0'), only_users };
+}));
+app.delete('/api/companies/:id', h((req) => {
+  superOnly(req);
+  const c = companyRow(req.params.id);
+  if (!c) throw new Error('Company not found');
+  if (String(req.body?.confirm ?? '').trim().toUpperCase() !== c.name.trim().toUpperCase()) throw new Error('Type the company name exactly to delete it');
+  deleteCompany(c, authOf(req).name);
+  return { ok: true };
+}));
+app.get('/api/companies/deleted', h((req) => {
+  superOnly(req);
+  return sysDb.prepare('SELECT id, name, company_code, deleted_at, deleted_by FROM deleted_companies ORDER BY deleted_at DESC, id DESC').all();
+}));
+app.post('/api/companies/deleted/:id/restore', h((req) => {
+  superOnly(req);
+  restoreCompany(Number(req.params.id));
+  return { ok: true };
 }));
 /** C — BACKUP OF FINANCIAL YEAR: a full copy of the company file in data/backup/. */
 app.post('/api/companies/:id/backup', h((req) => {

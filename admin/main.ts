@@ -142,10 +142,11 @@ interface Field {
   required?: boolean; placeholder?: string; hint?: string; upper?: boolean; maxlength?: number; disabled?: boolean;
 }
 
-function formModal(title: string, fields: Field[], submit: string, onSubmit: (v: Record<string, string>) => Promise<unknown>) {
+function formModal(title: string, fields: Field[], submit: string, onSubmit: (v: Record<string, string>) => Promise<unknown>, opts: { intro?: Node; danger?: boolean } = {}) {
   const err = h('div', { class: 'form-err', role: 'alert' });
   const inputs = new Map<string, HTMLInputElement | HTMLSelectElement>();
   const form = h('form', { class: 'form', novalidate: true },
+    opts.intro ?? null,
     fields.map((f) => {
       const id = `f-${f.name}`;
       if (f.type === 'toggle') {
@@ -167,7 +168,7 @@ function formModal(title: string, fields: Field[], submit: string, onSubmit: (v:
     }),
     err,
     h('button', { type: 'submit', hidden: true, tabindex: '-1' }));
-  const btn = h('button', { class: 'btn primary', type: 'button', onclick: () => go() }, submit);
+  const btn = h('button', { class: `btn ${opts.danger ? 'danger' : 'primary'}`, type: 'button', onclick: () => go() }, submit);
   const m = openModal(title, form, [h('button', { class: 'btn', type: 'button', onclick: () => m.close() }, 'Cancel'), btn]);
   form.addEventListener('submit', (e) => { e.preventDefault(); go(); });
 
@@ -376,6 +377,45 @@ function companyForm(c?: Company, locked = false) {
   });
 }
 
+/** Delete: takes the company off every list. The server keeps its data, so it can be restored. */
+async function deleteCompanyModal(c: Company) {
+  const i = await api<{ bills: number; vouchers: number; ledgers: number; only_users: string[] }>(`/companies/${c.id}/delete-info`);
+  const label = c.company_code ? `${c.name} (Code: ${c.company_code})` : c.name;
+  formModal('Delete company', [
+    { name: 'confirm', label: 'Type the company name to confirm', placeholder: c.name, required: true, upper: true },
+  ], 'Delete company', async (v) => {
+    await api(`/companies/${c.id}`, 'DELETE', { confirm: v.confirm });
+    toast(`${c.name} deleted`);
+    render();
+  }, {
+    danger: true,
+    intro: h('div', { style: 'margin-bottom:14px;line-height:1.55;' },
+      h('p', {}, h('strong', {}, label), ' will be removed for all users, on Web and APK.'),
+      h('p', { class: 'muted' }, `It has ${i.bills} bills, ${i.vouchers} vouchers and ${i.ledgers} ledgers. You can bring it back later from "Deleted companies".`),
+      i.only_users.length ? h('div', { class: 'notice' }, `These users have access only to this company and will not be able to open any: ${i.only_users.join(', ')}`) : null),
+  });
+}
+
+interface DeletedCompanyRow { id: number; name: string; company_code: string | null; deleted_at: string; deleted_by: string }
+function deletedCompaniesModal(rows: DeletedCompanyRow[]) {
+  const m = openModal('Deleted companies', h('ul', { class: 'user-list' }, rows.map((r) => h('li', { class: 'user-row' },
+    h('div', { class: 'user-info' },
+      h('strong', {}, r.company_code ? `${r.name} (Code: ${r.company_code})` : r.name),
+      h('small', { class: 'muted', style: 'display:block;' }, `Deleted on ${r.deleted_at.slice(0, 16)} by ${r.deleted_by}`)),
+    h('div', { class: 'row-actions' }, h('button', {
+      class: 'btn small', type: 'button', onclick: async (e: Event) => {
+        const b = e.currentTarget as HTMLButtonElement;
+        b.disabled = true;
+        try {
+          await api(`/companies/deleted/${r.id}/restore`, 'POST');
+          m.close();
+          toast(`${r.name} restored`);
+          render();
+        } catch (er) { fail(er); b.disabled = false; }
+      },
+    }, 'Restore'))))), [h('button', { class: 'btn', type: 'button', onclick: () => m.close() }, 'Close')]);
+}
+
 /** ZIP with one CSV per table (restaurant companies). */
 async function csvBackup(c: Company) {
   const res = await fetch(`${SERVER}/api/companies/${c.id}/csv-backup`, { headers: { Authorization: `Bearer ${me?.token ?? ''}` } });
@@ -388,7 +428,7 @@ async function csvBackup(c: Company) {
 
 async function companiesView(root: HTMLElement) {
   root.replaceChildren(pageHead('Companies', 'Each company keeps its own ledgers, items and bills.', addBtn('New company', () => companyForm())), loading());
-  const list = await api<Company[]>('/companies');
+  const [list, deleted] = await Promise.all([api<Company[]>('/companies'), api<DeletedCompanyRow[]>('/companies/deleted')]);
 
   const search = h('input', { type: 'search', class: 'search', placeholder: 'Search by name, company code, state or GSTIN', 'aria-label': 'Search companies' });
   const grid = h('div', { class: 'cards' });
@@ -489,7 +529,12 @@ async function companiesView(root: HTMLElement) {
           if (!(await confirmModal('New financial year', `Add the next financial year to ${c.name}?`, 'Add year', false))) return;
           try { const r = await api<{ code: string; fy_start: string; fy_end: string }>(`/companies/${c.id}/new-year`, 'POST'); toast(`Year ${r.code} added (${r.fy_start} to ${r.fy_end})`); } catch (er) { fail(er); }
         },
-      }, 'New year')));
+      }, 'New year'),
+      h('button', {
+        class: 'btn small danger-ghost', type: 'button', disabled: c.file === 'marg.db',
+        title: c.file === 'marg.db' ? 'Kept in the main system file, so it cannot be deleted' : undefined,
+        onclick: () => { deleteCompanyModal(c).catch(fail); },
+      }, 'Delete')));
 
   const draw = () => {
     const q = search.value.trim().toLowerCase();
@@ -502,6 +547,7 @@ async function companiesView(root: HTMLElement) {
     pageHead('Companies', `${list.length} compan${list.length === 1 ? 'y' : 'ies'}. Each keeps its own ledgers, items and bills.`, headActions(
       csvBtn(() => downloadCsv('Companies.csv', ['ID', 'Company Code', 'Name', 'Address 1', 'Address 2', 'GSTIN', 'State', 'DB File'],
         list.map((c) => [c.id, c.company_code ?? '', c.name, c.address1 ?? '', c.address2 ?? '', c.gstin ?? '', c.state ?? '', c.file]))),
+      ...(deleted.length ? [h('button', { class: 'btn', type: 'button', onclick: () => deletedCompaniesModal(deleted) }, `Deleted companies (${deleted.length})`)] : []),
       addBtn('New company', () => companyForm()),
     )),
     h('div', { class: 'toolbar' }, search),
@@ -819,6 +865,8 @@ async function usersView(root: HTMLElement) {
   const roleOptions = roles.map((r) => ({ value: String(r.id), label: r.is_super ? `${r.name} (full access)` : r.name }));
   const defaultRole = String((roles.find((r) => r.name === 'ADMIN') ?? roles.find((r) => !r.is_super) ?? roles[0])?.id ?? '');
 
+  const coName = (id: number) => companies.find((c) => c.id === id)?.name ?? 'Deleted company';
+
   function userModal(userToEdit?: User) {
     const isEdit = !!userToEdit;
     const title = isEdit ? `Edit Permissions & Role: ${userToEdit.name}` : 'New User';
@@ -1089,7 +1137,6 @@ async function usersView(root: HTMLElement) {
         delete: checks.delete.checked,
       };
 
-      saveBtn.disabled = true;
       let finalCompanyIds: number[] = [];
       if (coModeSelect.value === 'SINGLE') {
         const selId = Number(singleCoSelect.value);
@@ -1184,10 +1231,10 @@ async function usersView(root: HTMLElement) {
     }
     if (!u.is_super) {
       if (u.company_ids?.length === 1) {
-        const cName = companies.find((c) => c.id === u.company_ids![0])?.name ?? u.company_ids[0];
+        const cName = coName(u.company_ids[0]);
         pills.push(h('span', { class: 'pill co-single' }, `Single Co: ${cName}`));
       } else if (u.company_ids && u.company_ids.length > 1) {
-        const cNames = u.company_ids.map((id) => companies.find((c) => c.id === id)?.name ?? id).join(', ');
+        const cNames = u.company_ids.map(coName).join(', ');
         pills.push(h('span', { class: 'pill co-multi' }, `Multi Co (${u.company_ids.length}): ${cNames}`));
       } else {
         pills.push(h('span', { class: 'pill co-all' }, 'All Companies'));
@@ -1217,7 +1264,7 @@ async function usersView(root: HTMLElement) {
       csvBtn(() => downloadCsv('Users.csv', ['ID', 'User Name', 'Role', 'SuperAdmin', 'Access Type', 'Companies'],
         users.map((u) => [
           u.id, u.name, u.role ?? '', u.is_super ? 'Yes' : 'No', u.access_type || 'BOTH',
-          u.is_super || !u.company_ids?.length ? 'All Companies' : u.company_ids.map((id) => companies.find((c) => c.id === id)?.name ?? id).join('; '),
+          u.is_super || !u.company_ids?.length ? 'All Companies' : u.company_ids.map(coName).join('; '),
         ]))),
       addBtn('New user', () => userModal()),
     )),
