@@ -120,6 +120,17 @@ function calc(r: Row) {
   return { gross, taxable, tax, amount: r2(taxable + tax) };
 }
 
+/**
+ * Automatic round off to the whole rupee; base = bill value before the Cash Discount.
+ * It never swallows the discount: where rounding would bring the bill back to what it was without
+ * the discount (84.00 less 0.40 = 83.60 → 84), the discount is taken off in full instead.
+ */
+function autoRoundOff(base: number, cd: number): number {
+  const sub = r2(base - cd), whole = Math.round(base);
+  if (cd > 0 && Math.round(sub) >= whole) return r2(whole - base);
+  return r2(Math.round(sub) - sub);
+}
+
 const GRID_COLS: { key: keyof Row; label: string; w: string; num?: boolean; edit?: boolean; center?: boolean }[] = [
   { key: 'name', label: 'PRODUCT', w: '28%' },
   { key: 'pack', label: 'PACK', w: '7%' },
@@ -489,6 +500,7 @@ export async function saleEntry(type = 'SALE', billId?: number, onClose?: () => 
   let freight = 0;
   let otherCharges = 0;
   let manualRoundOff: number | null = null;
+  let oldAutoRound = false;         // the saved bill's round off had swallowed its Cash Discount: kept until the discount is changed
   // STORE: a sale (not a purchase) is billed from one store and lists only that store's products. Alt+S changes it.
   const storeAware = !isPurchase(type);
   let store: StoreRef = MAIN_STORE;
@@ -669,8 +681,9 @@ export async function saleEntry(type = 'SALE', billId?: number, onClose?: () => 
     const taxable = r2(t.reduce((s, x) => s + x.taxable, 0));
     const tax = r2(t.reduce((s, x) => s + x.tax, 0));
     const effectiveCd = cdPct > 0 ? r2(taxable * (cdPct / 100)) : r2(cdAmt);
-    const subtotal = r2(taxable + tax + oldMetal - effectiveCd + freight + otherCharges);
-    const roundOff = manualRoundOff != null ? manualRoundOff : r2(Math.round(subtotal) - subtotal);
+    const base = r2(taxable + tax + oldMetal + freight + otherCharges);
+    const subtotal = r2(base - effectiveCd);
+    const roundOff = manualRoundOff != null ? manualRoundOff : autoRoundOff(base, effectiveCd);
     const net = r2(subtotal + roundOff);
     const mrpValue = r2(live.reduce((s, r) => s + (r.jw ? r.jw.mrp * (r.jw.sets || 1) : r.qty * (r.mrp ?? 0)), 0));
     return { live, gross, taxable, tax, oldMetal, cdPct, cdAmt: effectiveCd, freight, otherCharges, roundOff, net, mrpValue };
@@ -1205,8 +1218,9 @@ export async function saleEntry(type = 'SALE', billId?: number, onClose?: () => 
       let cdByAmt = tempCdPct === 0 && tempCdAmt > 0;
       const calcPreviewNet = () => {
         const effCd = (!cdByAmt && tempCdPct > 0) ? r2(curTotals.taxable * (tempCdPct / 100)) : r2(tempCdAmt);
-        const sub = r2(curTotals.taxable + curTotals.tax + tempOldSign * tempOldAmt - effCd + tempFreight + tempOther);
-        if (autoRound) tempRound = r2(Math.round(sub) - sub);
+        const base = r2(curTotals.taxable + curTotals.tax + tempOldSign * tempOldAmt + tempFreight + tempOther);
+        const sub = r2(base - effCd);
+        if (autoRound) tempRound = autoRoundOff(base, effCd);
         const n = r2(sub + tempRound);
         return { effCd, sub, n };
       };
@@ -1296,6 +1310,7 @@ export async function saleEntry(type = 'SALE', billId?: number, onClose?: () => 
 
       cdPctInp.addEventListener('input', () => {
         cdByAmt = false;
+        if (oldAutoRound) autoRound = true;
         tempCdPct = Math.max(0, Number(cdPctInp.value) || 0);
         tempCdAmt = tempCdPct > 0 ? r2(curTotals.taxable * (tempCdPct / 100)) : 0;
         refreshNet();
@@ -1303,6 +1318,7 @@ export async function saleEntry(type = 'SALE', billId?: number, onClose?: () => 
 
       cdAmtInp.addEventListener('input', () => {
         cdByAmt = true;
+        if (oldAutoRound) autoRound = true;
         tempCdAmt = Math.max(0, Number(cdAmtInp.value) || 0);
         tempCdPct = 0;
         cdPctInp.value = '';
@@ -1347,6 +1363,7 @@ export async function saleEntry(type = 'SALE', billId?: number, onClose?: () => 
         freight = Math.max(0, Number(frInp.value) || 0);
         otherCharges = Math.max(0, Number(otInp.value) || 0);
         manualRoundOff = autoRound ? null : (Number(rdInp.value) || 0);
+        if (autoRound) oldAutoRound = false;
         // Keep what the user entered as received; only cap it if the bill got smaller.
         if (payments.length === 1 && payments[0].amount > totals().net) {
           payments[0].amount = Math.max(0, totals().net);
@@ -1620,6 +1637,7 @@ export async function saleEntry(type = 'SALE', billId?: number, onClose?: () => 
     freight = 0;
     otherCharges = 0;
     manualRoundOff = null;
+    oldAutoRound = false;
     mr = null;
     payments = [];
     walkin = { name: '', gstin: '', mobile: '', address: '' };
@@ -1981,7 +1999,11 @@ export async function saleEntry(type = 'SALE', billId?: number, onClose?: () => 
     cdAmt = Number(b.cd_amt || 0);
     freight = Number(b.freight || 0);
     otherCharges = Number(b.other_charges || 0);
-    manualRoundOff = b.round_off != null ? Number(b.round_off) : null;
+    // Rounded automatically when it was saved: it goes on rounding by itself. A round off typed by hand is kept.
+    const base = r2(Number(b.taxable) + Number(b.tax) + oldMetal + freight + otherCharges), sub = r2(base - cdAmt);
+    const savedRound = b.round_off != null ? r2(Number(b.round_off)) : null;
+    manualRoundOff = savedRound === autoRoundOff(base, cdAmt) ? null : savedRound;
+    oldAutoRound = manualRoundOff != null && savedRound === r2(Math.round(sub) - sub);
     payments = (b.payments ?? []).map((p: any) => ({ ledger_id: p.ledger_id, ledger: p.ledger, amount: p.amount, remark: p.remark, detail: p.detail }));
     const parseJw = (v: unknown): JwLine | undefined => {
       if (!v) return undefined;
