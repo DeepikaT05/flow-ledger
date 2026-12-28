@@ -32,7 +32,7 @@ function build(items: MenuEntry[], path: string[], labels: string[]): MenuNode[]
     }
     if (m.action && ALWAYS_OPEN.has(m.action.split(':')[0])) continue;
     if (m.action && permsForAction(m.action)?.includes(SUPER)) continue;   // users & roles: SuperAdmin only
-    const node: MenuNode = { key: `m:${p.join('>')}`, label: m.label, path: [...labels, m.label], action: m.action, built: !!m.action };
+    const node: MenuNode = { key: `m:${(m.permKey ? [...path, m.permKey] : p).join('>')}`, label: m.label, path: [...labels, m.label], action: m.action, built: !!m.action };
     keyOf.set(m, node.key);
     MENU_LEAVES.push(node);
     out.push(node);

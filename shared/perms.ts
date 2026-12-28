@@ -22,6 +22,9 @@ export const PERMS: Perm[] = [
   { group: 'Purchase', key: 'purchase.challan', label: 'Purchase challan' },
   { group: 'Purchase', key: 'purchase.modify', label: 'Modify purchase bills & challans' },
   { group: 'Purchase', key: 'return.purchase', label: 'Purchase return / Brk-Exp issue' },
+  // Stock
+  { group: 'Stock', key: 'stock.transfer', label: 'Store Transfer — Stock Issue entry (STORE T/F)' },
+  { group: 'Stock', key: 'stock.transfer_modify', label: 'Modify / reprint Store Transfers' },
   // Accounts
   { group: 'Accounts', key: 'voucher.receipt', label: 'Receipt voucher' },
   { group: 'Accounts', key: 'voucher.payment', label: 'Payment voucher' },
@@ -85,6 +88,8 @@ export function permsForAction(action: string): string[] | null {
     case 'user.manage': case 'role.manage': return [SUPER];
     case 'bill.new': return [billCreatePerm(arg)];
     case 'bill.list': return [billModifyPerm(arg.split(',')[0])];
+    case 'transfer.new': return ['stock.transfer'];
+    case 'transfer.list': return ['stock.transfer_modify'];
     case 'voucher.new': return [voucherPerm(arg)];
     case 'voucher.list': return ['voucher.modify'];
     case 'voucher.menu': return ANY_VOUCHER;
@@ -99,7 +104,7 @@ export function permsForAction(action: string): string[] | null {
     case 'jewel.goldrates': case 'jewel.making': case 'jewel.makingparty': case 'jewel.dstone': case 'jewel.dstoneparty': return ['masters.item'];
     case 'report.stockval':
     case 'stock.edit': return ['masters.item', 'reports.stock'];
-    case 'report.stock': case 'report.filtered_stock': case 'report.negstock': case 'report.batch': case 'report.expiry': case 'report.near_expiry': case 'report.reorder': return ['reports.stock'];
+    case 'report.stock': case 'report.filtered_stock': case 'report.store_transfer': case 'report.store_stock': case 'report.negstock': case 'report.batch': case 'report.expiry': case 'report.near_expiry': case 'report.reorder': return ['reports.stock'];
     case 'report.gp': return ['reports.profit'];
     case 'report.mis': case 'report.mop': case 'report.itemsale': case 'report.mrsale':
     case 'report.single_item_sale': case 'report.company_sale': case 'report.single_company_sale':

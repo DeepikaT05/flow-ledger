@@ -53,6 +53,10 @@ const ACTIONS: Record<string, (arg?: string) => unknown> = {
   'report.credit_limits': () => R.creditLimitsManagement(),
   'report.outstanding': (k) => R.outstanding(k!),
   'report.stock': (arg) => (arg === 'filtered' ? filteredStock() : currentStock()),
+  'transfer.new': (kind) => import('./storetransfer.ts').then((m) => m.stockIssue(kind)),
+  'transfer.list': () => import('./storetransfer.ts').then((m) => m.modifyTransfers()),
+  'report.store_transfer': () => import('./storetransfer.ts').then((m) => m.transferReport()),
+  'report.store_stock': () => import('./storetransfer.ts').then((m) => m.storeStockReport()),
   'stock.edit': () => import('./editstock.ts').then((m) => m.editStock()),
   'report.filtered_stock': () => filteredStock(),
   // Jewellery company: tag-wise STOCK VALUATION; every other business keeps Current Stock.
@@ -194,7 +198,8 @@ function remember(label: string | undefined, action: string) {
 /** Hotkeys come without a label: use the menu's. A label shared by several items ("Bill") gets its menu's name. */
 function viewedName(label: string | undefined, action: string): string {
   if (!action) return label ?? '';
-  if (!label || (LABEL_ACTIONS.get(label)?.size ?? 0) > 1) return ACTION_NAME.get(action) ?? label ?? '';
+  // "Retail" alone says nothing: Stock Issue Retail.
+  if (!label || action.startsWith('transfer.') || (LABEL_ACTIONS.get(label)?.size ?? 0) > 1) return ACTION_NAME.get(action) ?? label ?? '';
   return label;
 }
 function renderSeen() {

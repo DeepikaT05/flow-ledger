@@ -30,7 +30,7 @@ async function pickSaleStore(cur: StoreRef, ask = true): Promise<StoreRef | null
 }
 
 /** Run `fn` only if the role may do `action`; otherwise say so. */
-function allowed(action: string, what: string): boolean {
+export function allowed(action: string, what: string): boolean {
   if (canAction(action)) return true;
   toast(`Access denied — role ${session()?.role ?? ''} cannot use ${what}. Ask SuperAdmin.`, true);
   return false;
@@ -71,13 +71,13 @@ const f2 = (n: unknown) => Number(n ?? 0).toFixed(2);
 /** Cost figures arrive as null for roles without "See purchase rate, cost…". */
 const c2 = (n: unknown) => (n == null ? '****' : f2(n));
 const margin = (rate: number, cost: number | null) => (cost == null ? '****' : cost ? (((rate - cost) / cost) * 100).toFixed(2) : '0.00');
-const dmy = (iso: string) => (iso ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}` : '');
-const iso = (d: string) => {
+export const dmy = (iso: string) => (iso ? `${iso.slice(8, 10)}-${iso.slice(5, 7)}-${iso.slice(0, 4)}` : '');
+export const iso = (d: string) => {
   const m = d.match(/^(\d{2})-(\d{2})-(\d{4})$/);
   return m ? `${m[3]}-${m[2]}-${m[1]}` : d;
 };
 /** Typed date → DD-MM-YYYY: accepts 5-12-26, 05/12/2026, 05.12.2026, 051226, 05122026. '' when not a real date. */
-const normDate = (d: string): string => {
+export const normDate = (d: string): string => {
   const s = d.trim();
   let m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
   if (!m) m = s.match(/^(\d{2})(\d{2})(\d{2}|\d{4})$/);
@@ -89,7 +89,7 @@ const normDate = (d: string): string => {
 };
 /** Purchase / purchase challan may be entered on an earlier date (the supplier's bill comes late) by every role. */
 const PAST_DATE_OK = new Set(['PURCHASE', 'PURCHASE_CHALLAN']);
-const expShort = (e: string) => {
+export const expShort = (e: string) => {
   if (!e) return '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(e)) return `${e.slice(5, 7)}/${e.slice(2, 4)}`;
   const m = e.match(/^(\d{1,2})[/-]?(\d{2})$/);
@@ -260,7 +260,7 @@ function partyDetail(company: { state: string }, init: Walkin): Promise<Walkin |
 }
 
 /** M.R. (salesman) list. */
-async function pickMR(): Promise<Salesman | null> {
+export async function pickMR(): Promise<Salesman | null> {
   const rows = await api<Salesman[]>('/salesmen');
   return popList<Salesman>({
     title: 'M.R.', rows, search: (r) => r.name, showHeader: false, width: '640px', findLabel: 'Find ? >>',
@@ -339,9 +339,12 @@ async function promptNewBatch(it: Item, defaultBatch = '', isPur = true): Promis
   };
 }
 
+/** The item's batches; with a store, their stock in that store (once the product was moved between stores). */
+const batchesOf = (itemId: number, storeId = 0) => api<Batch[]>(`/items/${itemId}/batches${storeId ? `?store_id=${storeId}` : ''}`);
+
 /** BATCH window for the chosen item. `allowNew`: purchase-side entries, where new batches come in (F2-New Batch). */
-async function pickBatch(item: Item, allowNew = false): Promise<Batch | null> {
-  const rows = await api<Batch[]>(`/items/${item.id}/batches`);
+async function pickBatch(item: Item, allowNew = false, storeId = 0): Promise<Batch | null> {
+  const rows = await batchesOf(item.id, storeId);
   const total = rows.reduce((s, b) => s + b.stock, 0);
   if (!rows.length && !allowNew) {
     toast('No batch found — purchase this item first (Purchase → Batch)', true);
@@ -437,14 +440,14 @@ async function pickBatch(item: Item, allowNew = false): Promise<Batch | null> {
  * Self — the BATCH window; Fifo — the earliest-expiring batch in stock, no window;
  * Manual — type the batch number (the BATCH window opens if it isn't found).
  */
-async function chooseBatch(item: Item, style: string): Promise<Batch | null> {
+async function chooseBatch(item: Item, style: string, storeId = 0): Promise<Batch | null> {
   if (style.startsWith('Fifo')) {
-    const rows = await api<Batch[]>(`/items/${item.id}/batches`);
+    const rows = await batchesOf(item.id, storeId);
     const first = rows.filter((b) => b.stock > 0).sort((a, b) => (a.expiry || '9999').localeCompare(b.expiry || '9999') || a.id - b.id)[0];
     if (first) return first;
     toast('No batch in stock — choose from the list', true);
   } else if (style.startsWith('Manual')) {
-    const rows = await api<Batch[]>(`/items/${item.id}/batches`);
+    const rows = await batchesOf(item.id, storeId);
     for (;;) {
       const t = await margAsk('Batch', '');
       if (t == null) return null;
@@ -454,7 +457,7 @@ async function chooseBatch(item: Item, style: string): Promise<Batch | null> {
       break;
     }
   }
-  return pickBatch(item);
+  return pickBatch(item, false, storeId);
 }
 
 // ------------------------------------------------------------------ the screen
@@ -1025,6 +1028,7 @@ export async function saleEntry(type = 'SALE', billId?: number, onClose?: () => 
       if (/^BT\d{3,}$/i.test(typed.trim())) {
         const hit = await api<Batch | null>(`/batches/scan/${encodeURIComponent(typed.trim())}`).catch(() => null);
         if (hit?.id) {
+          if (storeAware) hit.stock = (await batchesOf(hit.item_id, store.id).catch(() => [])).find((b) => b.id === hit.id)?.stock ?? hit.stock;
           rows[rowIdx] = {
             item_id: hit.item_id, name: String(hit.item_name).toUpperCase(), pack: (hit.pack ?? '').toUpperCase(), batch_id: hit.id, batch: hit.batch,
             expiry: hit.expiry, qty: 1, free: 0, rate: isPurchase(type) ? (hit.purchase_rate ?? 0) : netRate(hit.rate ?? 0, hit.gst_rate), disc: 0, gst: hit.gst_rate,
@@ -1066,7 +1070,8 @@ export async function saleEntry(type = 'SALE', billId?: number, onClose?: () => 
         }
         return;
       }
-      const b = inward ? await pickBatch(it, true) : await chooseBatch(it, style);
+      const inStore = storeAware ? store.id : 0;
+      const b = inward ? await pickBatch(it, true, inStore) : await chooseBatch(it, style, inStore);
       if (b === NEW_BATCH || b?.id === -1) {
         const nb = await promptNewBatch(it, b?.batch || '', isPurchase(type));
         if (!nb) { focusCell(rowIdx, 'name'); return; }

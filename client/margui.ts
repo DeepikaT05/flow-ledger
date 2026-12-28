@@ -83,6 +83,7 @@ export interface PopOpts<T> {
   /** When Enter is pressed but no items match the filter */
   onEnterNotFound?: (typed: string, api: PopApi<T>) => boolean | void;
   showHeader?: boolean;
+  startAt?: number;            // row selected when the list opens
 }
 export interface PopApi<T> { close: (v: T | null) => void; setRows: (rows: T[]) => void; refresh: () => void; current: () => T | undefined }
 
@@ -129,7 +130,7 @@ export function popList<T extends Record<string, any>>(o: PopOpts<T>): Promise<T
 
     let all = o.rows;
     let view = all;
-    let sel = 0;
+    let sel = Math.min(Math.max(0, o.startAt ?? 0), Math.max(0, all.length - 1));
     let done = false;
     let untouched = !!o.prefill;
     const current = () => view[sel];

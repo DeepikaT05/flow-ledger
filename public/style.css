@@ -798,7 +798,7 @@ body.boot #bootfoot { display: flex; justify-content: space-between; align-items
 .cs-total { padding: 12px 18px; font-family: "Courier New", monospace; font-size: 18px; font-weight: bold; }
 .cs-total div { display: flex; justify-content: space-between; font-weight: bold; }
 .ir-head { display: flex; justify-content: space-between; padding: 4px 24px 0; font-size: 21px; font-weight: bold; }
-.ir-cols, .ir-rows .r { display: grid; grid-template-columns: 120px 80px minmax(0, 1fr) 120px 120px 120px; gap: 10px; padding: 0 24px; }
+.ir-cols, .ir-rows .r { display: grid; grid-template-columns: 130px 80px minmax(0, 1fr) 120px 120px 120px; gap: 10px; padding: 0 24px; }
 .ir-cols { color: var(--marg-lbl); font-size: 19px; font-weight: bold; padding-bottom: 6px; border-bottom: 2px solid #333; }
 .ir-rows { flex: 1; overflow: auto; font-size: 20px; font-weight: bold; padding-top: 8px; }
 .ir-rows .r { white-space: nowrap; font-weight: bold; line-height: 1.38; }
@@ -2165,3 +2165,39 @@ table.marg-grid.es-hist-tbl td:nth-child(3) { font-family: Consolas, monospace; 
 .jv-top { display: flex; justify-content: flex-end; background: var(--marg-bar); color: #fff; font: bold 12px "Courier New", monospace; padding: 2px 10px; }
 .jr-grp .cap .pty { margin-left: 40px; color: var(--marg-lbl); }
 .win.jr-box .win-foot { display: none !important; }
+/* STOCK ISSUE ENTRY (store transfer) */
+.stx-head { padding: 6px 12px; display: grid; grid-template-columns: auto minmax(0, 2.4fr) auto minmax(0, 1.2fr) auto 150px; gap: 3px 10px; align-items: center; border-bottom: 1px solid #b9c7d2; font-size: 16px; }
+.stx-head > label, .stx-head .lab { color: var(--marg-lbl); font-weight: bold; white-space: nowrap; }
+.win.marg .stx-head input, .win.marg .stx-head select { font-size: 18px; font-weight: bold; width: 100%; min-width: 0; }
+.stx-head .tx { grid-column: 4 / -1; }
+.win.marg .stx-head .tx select { width: 90px; }
+.stx-st { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stx-st b { font-size: 18px; cursor: pointer; margin-right: 18px; }
+.stx [hidden] { display: none !important; }
+.stx table.marg-grid th .mr { float: right; color: var(--marg-red); }
+.stx table.marg-grid th { position: sticky; top: 0; z-index: 1; }
+.stx table.marg-grid tr.on td { background: #dcefe4; }
+.stx .marg-foot { min-height: 128px; }
+.stx .marg-foot .kv.blue b { color: #14428f; }
+.stx .marg-foot .kv.green b { color: #0a6b35; }
+.stx .cal { font-size: 12px; padding: 1px 8px; min-height: 17px; }
+.stx-inv { display: flex; align-items: flex-end; gap: 34px; padding: 4px 14px; background: #fff; border-top: 1px solid #999; }
+.stx-inv > div:first-child { flex: 1; min-width: 0; }
+.stx-inv .sale { font: italic bold 22px "Courier New", monospace; }
+.stx-inv .last { font-size: 13px; }
+.stx-inv .n { text-align: right; font-size: 15px; color: var(--marg-lbl); }
+.stx-inv .n b { display: block; font-size: 30px; color: #000; }
+.marg-list tr.stx-nil:not(.sel) td { color: #777; }
+.win.stx-levies { align-self: flex-end; margin: 0 auto 40px 24px; }
+.stx-levies .marg-bar .clock { display: none; }
+.stx-lev { padding: 10px 16px; font: bold 17px "Courier New", monospace; }
+.stx-lev > div { display: flex; justify-content: space-between; padding: 2px 6px; color: var(--marg-lbl); }
+.stx-lev b { color: #000; outline: none; }
+.stx-lev .g { background: var(--marg-sel); color: #fff; }
+.stx-lev .g b { color: #fff; }
+@media (max-width: 760px) {
+  .stx-head { grid-template-columns: auto minmax(0, 1fr); }
+  .stx-head .tx { grid-column: auto; }
+  .stx-st { white-space: normal; }
+  .stx-inv { gap: 12px; flex-wrap: wrap; }
+}

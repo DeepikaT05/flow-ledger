@@ -8,6 +8,8 @@ export interface MenuItem {
   hot?: string;
   shortcut?: string;
   action?: string;
+  /** Used in the permission key in place of the label (an item that was a placeholder before must be ticked anew). */
+  permKey?: string;
   children?: MenuEntry[];
   bold?: boolean;
   isNew?: boolean;
@@ -625,7 +627,14 @@ export const MENU: MenuItem[] = [
           { label: 'Modify Challan', hot: 'h' },
         ],
       },
-      { label: 'Stock Issue', hot: 'I', children: newModify() },
+      {
+        label: 'Stock Issue', hot: 'I', children: [
+          { label: 'Retail', hot: 'R', action: 'transfer.new:RETAIL' },
+          { label: 'Wholesale', hot: 'W', action: 'transfer.new:WHOLESALE' },
+          '-',
+          { label: 'Modify', hot: 'M', action: 'transfer.list', permKey: 'Modify Transfer' },
+        ],
+      },
       { label: 'Stock Receive', hot: 'e', children: newModify() },
       {
         label: 'Price Diff. Sale', hot: 'D', children: [
@@ -1398,7 +1407,7 @@ export const MENU: MenuItem[] = [
               { label: 'Analysis With', hot: 'A' },
             ],
           },
-          { label: 'Godwon Transfer Report', hot: 'G' },
+          { label: 'Godwon Transfer Report', hot: 'G', action: 'report.store_transfer', permKey: 'Store Transfer Report' },
           '-',
           {
             label: 'Periodic Sales Growth', hot: 'e', bold: true, children: [
@@ -1472,7 +1481,7 @@ export const MENU: MenuItem[] = [
           { label: 'Hold/Ban Stock Report', hot: 'H' },
           { label: 'Negative Stock Report', hot: 'e' },
           { label: 'Rates Difference Stock List', hot: 'R' },
-          { label: 'Godwon Wise Stock Status', hot: 'G', action: 'report.stock' },
+          { label: 'Godwon Wise Stock Status', hot: 'G', action: 'report.store_stock' },
           { label: 'Manufacturer/Supplier wise Stock', hot: 'M', action: 'report.stock' },
           '-',
           { label: 'Bank Statement (Stock Valuation)', hot: 'B', action: 'report.stock' },

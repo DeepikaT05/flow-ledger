@@ -176,6 +176,16 @@ function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { d
     if (m === 'POST' || m === 'PUT') return { need: [['masters.ledger']] };
     if (m === 'DELETE') return { need: [['masters.ledger'], ['feature.delete']] };
   }
+  // STORE TRANSFER (Transactions → Stock Issue): new, alteration, delete.
+  if (/^\/store-transfers/.test(p)) {
+    const any = ['stock.transfer', 'stock.transfer_modify'];
+    if (/^\/store-transfers\/series/.test(p) && m !== 'GET') return { need: m === 'DELETE' ? [['stock.transfer'], ['feature.delete']] : [['stock.transfer']] };
+    if (m === 'GET') return { need: [/^\/store-transfers\/\d+$/.test(p) ? [...any, 'reports.stock'] : any] };
+    if (m === 'POST') return { need: [['stock.transfer']], backdate: { date: b.date } };
+    const cur = db.prepare('SELECT date FROM store_transfers WHERE id=?').get(Number(id)) as { date: string } | undefined;
+    if (m === 'PUT') return { need: [['stock.transfer_modify']], backdate: { date: b.date, existing: cur?.date } };
+    return { need: [['stock.transfer_modify'], ['feature.delete']] };
+  }
   if (/^\/stock-adjustments/.test(p)) return { need: [['masters.item', 'reports.stock']] };
   if (/^\/items/.test(p)) {
     if (/\/(stock-)?register$/.test(p)) return { need: [['reports.stock', 'masters.item']] };
@@ -215,7 +225,7 @@ function needsFor(req: Request, a: AuthCtx): { need: Need | null; backdate?: { d
       ledger: ['books.ledger', 'reports.outstanding'], 'ledger-accounts': ['books.ledger', 'reports.outstanding', 'ledger.list'],
       'trial-balance': ['reports.final'], 'stock-value': ['reports.final'],
       outstanding: ['reports.outstanding'],
-      stock: ['reports.stock'], reorder: ['reports.stock'], 'batch-stock': ['reports.stock'],
+      stock: ['reports.stock'], 'store-stock': ['reports.stock'], 'store-transfers': ['reports.stock'], reorder: ['reports.stock'], 'batch-stock': ['reports.stock'],
       'jewel-stock-valuation': ['reports.stock'],
       daybook: ['books.daybook'], 'day-book': ['books.daybook'], 'day-book-tformat': ['books.daybook'], 'sale-book': [...ANY_BILL, 'books.registers', 'books.daybook', 'books.ledger'],
       'gross-profit': ['reports.profit'],

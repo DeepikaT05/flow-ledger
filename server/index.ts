@@ -6,6 +6,7 @@ import { db, sysDb, tx, sysLedger, SYS, dataDir, companyRow, companyDb, currentF
 import { registerTagPrint } from './tagprint.ts';
 import { registerRestaurantRoutes, billNeedsKot, isRestaurant } from './restaurant.ts';
 import { registerQrRoutes } from './qrmenu.ts';
+import { registerStoreTransfers } from './storetransfer.ts';
 import { initRestaurant, hasVouchers, RESTAURANT_BUSINESS, RESTAURANT_STYLE } from './restaurantDb.ts';
 import { companyZip, allCompaniesZip } from './exportzip.ts';
 import type { CompanyRow } from './db.ts';
@@ -717,9 +718,11 @@ app.delete('/api/ledgers/:id', h((req) => {
 // ---------------------------------------------------------------- items
 app.get('/api/items', h((req) => {
   const storeId = Number(req.query.store_id);
-  if (Number.isInteger(storeId) && storeId > 0) return db.prepare(`${STOCK_SQL} WHERE ${ITEM_STORE}=? ORDER BY i.name`).all(storeId);
+  if (Number.isInteger(storeId) && storeId > 0) return storeTf.itemsOfStore(storeId);
   return db.prepare(`${STOCK_SQL} ORDER BY i.name`).all();
 }));
+// STORE TRANSFER routes and the store-wise stock helpers (registered here so /api/items/store-stock comes before /api/items/:id).
+const storeTf = registerStoreTransfers(app, { h, isoDate, stockSql: STOCK_SQL, batchSql: batchStockSql(), itemStore: ITEM_STORE, inTypes: IN_TYPES, outTypes: OUT_TYPES, jwRefRows: (w, ...a) => jwRefRows(w, ...a) });
 // ITEM REGISTER (Current Stock → Enter): opening, every bill in the period with RECEIVE /
 // ISSUE / running BALANCE, and the Opening / Sales-S/R / Purchase-P/R / Other / Balance box.
 // Cost-based values sit under "value" so roles without the cost power get them masked.
@@ -1060,22 +1063,36 @@ app.get('/api/items/:id/stock-register', h((req) => {
       COALESCE(SUM(CASE WHEN b.type IN (${IN_TYPES}) THEN bi.qty+bi.free ELSE 0 END),0) -
       COALESCE(SUM(CASE WHEN b.type IN (${OUT_TYPES}) THEN bi.qty+bi.free ELSE 0 END),0) AS q
     FROM bill_items bi JOIN bills b ON b.id=bi.bill_id WHERE bi.item_id=? ${where}`).get(req.params.id, ...args) as { q: number }).q;
-  const openQty = r2(item.opening_stock + move('AND b.date < ?', from));
-  const rows = (db.prepare(`SELECT b.id AS bill_id, b.type, b.no, b.date, COALESCE(NULLIF(b.walkin_name,''), '') AS walkin, l.name AS party,
-      bi.batch, bi.expiry, bi.qty, bi.free, bi.rate, bi.disc_pct, bi.mrp, bi.amount,
+  // Product moved between stores (STORE T/F): its transfers are listed too, and ?stores= shows just those stores.
+  const moved = storeTf.hasMoves(Number(req.params.id));
+  const set = moved ? storeTf.storeSet(req.query.stores) : null;
+  const home = Number(item.store_id);
+  const inSet = (s: unknown) => !set || set.has(Number(s ?? home));
+  const tfAll = (moved ? storeTf.registerRows(Number(req.params.id)) : []).map((t) => ({ ...t, bill_id: null, type: 'STORE_TF', walkin: '', free: 0,
+    party: `STORE T/F : ${t.from_name} TO ${t.to_name}`, receive: inSet(t.to_store) ? num(t.qty) : 0, issue: inSet(t.from_store) ? num(t.qty) : 0 }) as Row)
+    .filter((t) => num(t.receive) || num(t.issue));
+  const openStores = (): number => num((db.prepare(`SELECT
+      COALESCE(SUM(CASE WHEN b.type IN (${IN_TYPES}) THEN bi.qty+bi.free WHEN b.type IN (${OUT_TYPES}) THEN -(bi.qty+bi.free) ELSE 0 END),0) AS q
+    FROM bill_items bi JOIN bills b ON b.id=bi.bill_id WHERE bi.item_id=? AND b.date < ? AND COALESCE(bi.store_id,?) IN (${[...set!].join(',') || '0'})`).get(req.params.id, from, home) as { q: number }).q)
+    + (set!.has(home) ? item.opening_stock : 0) + tfAll.filter((t) => String(t.date) < from).reduce((s, t) => s + num(t.receive) - num(t.issue), 0);
+  const openQty = r2(set ? openStores() : item.opening_stock + move('AND b.date < ?', from));
+  const billRows = (db.prepare(`SELECT b.id AS bill_id, b.type, b.no, b.date, COALESCE(NULLIF(b.walkin_name,''), '') AS walkin, l.name AS party,
+      bi.batch, bi.expiry, bi.qty, bi.free, bi.rate, bi.disc_pct, bi.mrp, bi.amount, bi.store_id,
       CASE WHEN b.type IN (${IN_TYPES}) THEN bi.qty+bi.free ELSE 0 END AS receive,
       CASE WHEN b.type IN (${OUT_TYPES}) THEN bi.qty+bi.free ELSE 0 END AS issue
     FROM bill_items bi JOIN bills b ON b.id=bi.bill_id JOIN ledgers l ON l.id=b.party_id
     WHERE bi.item_id=? AND b.date BETWEEN ? AND ? ORDER BY b.date, b.id`).all(req.params.id, from, to) as Row[]);
+  const rows = !moved ? billRows : [...billRows.filter((r) => inSet(r.store_id)), ...tfAll.filter((t) => String(t.date) >= from && String(t.date) <= to)]
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
   let bal = openQty;
   const out = rows.map((r: any) => ({ ...r, balance: (bal = r2(bal + r.receive - r.issue)) }));
   const sum = (types: string[], key: 'qty' | 'amount', sign: (t: string) => number) =>
     r2(rows.filter((r: any) => types.includes(r.type)).reduce((s, r: any) => s + sign(r.type) * (key === 'qty' ? r.qty + r.free : r.amount), 0));
-  const saleT = ['SALE', 'COUNTER_SALE', 'SALE_RETURN'], purT = ['PURCHASE', 'PURCHASE_RETURN'], otherT = ['SALE_CHALLAN', 'PURCHASE_CHALLAN'];
+  const saleT = ['SALE', 'COUNTER_SALE', 'SALE_RETURN'], purT = ['PURCHASE', 'PURCHASE_RETURN'], otherT = ['SALE_CHALLAN', 'PURCHASE_CHALLAN', 'STORE_TF'];
   const sgn = (t: string) => (t.endsWith('RETURN') ? -1 : 1);
   const cost = item.purchase_rate;
   return {
-    item, from, to, rows: out,
+    item, from, to, rows: out, moved,
     summary: {
       opening: { qty: openQty, value: r2(openQty * cost) },
       sales: { qty: sum(saleT, 'qty', sgn), amount: sum(saleT, 'amount', sgn) },
@@ -1155,8 +1172,14 @@ app.put('/api/items/:id', h((req) => {
     body.purchase_rate = (db.prepare('SELECT purchase_rate FROM items WHERE id=?').get(req.params.id) as { purchase_rate: number } | undefined)?.purchase_rate ?? 0;
   }
   const old = (db.prepare('SELECT details FROM items WHERE id=?').get(req.params.id) as { details: string } | undefined)?.details;
+  const details = itemDetails(body, old);
+  if (storeTf.hasMoves(Number(req.params.id))) {
+    const s = Number((JSON.parse(details) as Record<string, unknown>).store_id);
+    const next = db.prepare('SELECT 1 FROM stores WHERE id=?').get(Number.isInteger(s) ? s : 0) ? s : 1;
+    if (next !== storeTf.homeOf(Number(req.params.id))) throw new Error('This product has Store Transfers — its STORE cannot be changed. Move the stock with Transactions → Stock Issue instead');
+  }
   db.prepare(`UPDATE items SET name=?,company=?,unit=?,pack=?,hsn=?,gst_rate=?,mrp=?,sale_rate=?,rate_a=?,rate_b=?,purchase_rate=?,
-    opening_stock=?,min_stock=?,reorder_qty=?,expiry=?,batch=?,details=? WHERE id=?`).run(...itemArgs(body), itemDetails(body, old), req.params.id);
+    opening_stock=?,min_stock=?,reorder_qty=?,expiry=?,batch=?,details=? WHERE id=?`).run(...itemArgs(body), details, req.params.id);
 
   const itemId = Number(req.params.id);
   const exp = String(body.expiry ?? '');
@@ -1204,6 +1227,7 @@ app.put('/api/items/:id/rates', h((req) => tx(() => {
 })));
 app.delete('/api/items/:id', h((req) => {
   if (db.prepare('SELECT 1 FROM bill_items WHERE item_id=? LIMIT 1').get(req.params.id)) throw new Error('Item has transactions, cannot delete');
+  if (storeTf.hasMoves(Number(req.params.id))) throw new Error('Item is used in Store Transfers, cannot delete');
   if (isRestaurant(authOf(req).companyId) && db.prepare('SELECT 1 FROM kot_items WHERE item_id=? LIMIT 1').get(req.params.id)) throw new Error('Item is used in KOTs, cannot delete');
   db.prepare('DELETE FROM items WHERE id=?').run(req.params.id);
   return { ok: true };
@@ -1490,8 +1514,8 @@ function saveBill(body: BillIn & { created_by_name?: string }, id?: number, afte
         mr_id,sale_type,walkin_name,walkin_gstin,walkin_mobile,walkin_address,ref_no,ref_date,reason,against_bill_id,calc_type,store_id,created_by_name)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...args, String(body.created_by_name ?? '')).lastInsertRowid);
     }
-    const insL = db.prepare(`INSERT INTO bill_items (bill_id,item_id,batch_id,batch,expiry,qty,free,rate,disc_pct,gst_rate,mrp,taxable,tax,amount,jw)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    const insL = db.prepare(`INSERT INTO bill_items (bill_id,item_id,batch_id,batch,expiry,qty,free,rate,disc_pct,gst_rate,mrp,taxable,tax,amount,jw,store_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     // Purchase / purchase challan / sale return: a batch typed on the bill becomes a batch of the item
     // (the same batch + M.R.P. is reused), so it shows in the BATCH window at sale time.
     if (IN_TYPES.includes(`'${body.type}'`)) {
@@ -1543,7 +1567,7 @@ function saveBill(body: BillIn & { created_by_name?: string }, id?: number, afte
         const bRow = db.prepare('SELECT id FROM batches WHERE item_id=? AND UPPER(batch)=UPPER(?) LIMIT 1').get(l.item_id, l.batch) as { id: number } | undefined;
         if (bRow) l.batch_id = bRow.id;
       }
-      insL.run(billId, l.item_id, l.batch_id ?? null, l.batch ?? '', l.expiry ?? '', l.qty, l.free, l.rate, l.disc_pct, l.gst_rate, num(l.mrp), l.taxable, l.tax, l.amount, l.jw);
+      insL.run(billId, l.item_id, l.batch_id ?? null, l.batch ?? '', l.expiry ?? '', l.qty, l.free, l.rate, l.disc_pct, l.gst_rate, num(l.mrp), l.taxable, l.tax, l.amount, l.jw, storeTf.lineStore(body.store_id, l.item_id));
     }
     const insP = db.prepare('INSERT INTO bill_payments (bill_id,ledger_id,amount,remark,detail) VALUES (?,?,?,?,?)');
     for (const p of body.payments ?? []) {
@@ -1628,6 +1652,8 @@ app.delete('/api/stores/:id', h((req) => {
   if (nItems) throw new Error(`${nItems} product(s) are kept in ${cur.name} — move them to another store first`);
   const nBills = (db.prepare('SELECT COUNT(*) AS n FROM bills WHERE store_id=?').get(Number(cur.id)) as { n: number }).n;
   if (nBills) throw new Error(`${cur.name} is used in ${nBills} bill(s) — mark it Inactive instead`);
+  const nTf = storeTf.storeUsed(Number(cur.id));
+  if (nTf) throw new Error(`${cur.name} is used in ${nTf} Store Transfer(s) — mark it Inactive instead`);
   db.prepare('DELETE FROM stores WHERE id=?').run(Number(req.params.id));
   return { ok: true };
 }));
@@ -1636,7 +1662,7 @@ app.post('/api/salesmen', h((req) => {
   return { id: Number(r.lastInsertRowid) };
 }));
 
-const BATCH_STOCK = `
+function batchStockSql() { return `
   SELECT b.id, b.item_id, b.batch, b.expiry, b.mrp, b.rate, b.f_rate, b.purchase_rate,
     b.opening_qty, b.supplier, b.invoice_no, b.invoice_date,
     i.name AS item_name, i.unit, i.pack, i.gst_rate, i.company, i.hsn,
@@ -1657,8 +1683,17 @@ const BATCH_STOCK = `
     - COALESCE((SELECT SUM(bi.qty+bi.free) FROM bill_items bi JOIN bills bl ON bl.id=bi.bill_id
                 WHERE bi.item_id=i.id AND (bi.batch_id IS NULL OR bi.batch_id=0) AND bl.type IN (${OUT_TYPES})),0) AS stock
   FROM items i
-  WHERE NOT EXISTS (SELECT 1 FROM batches b WHERE b.item_id=i.id)`;
-app.get('/api/items/:id/batches', h((req) => db.prepare(`SELECT * FROM (${BATCH_STOCK}) bs WHERE bs.item_id=? ORDER BY bs.expiry, bs.batch`).all(req.params.id)));
+  WHERE NOT EXISTS (SELECT 1 FROM batches b WHERE b.item_id=i.id)`; }
+const BATCH_STOCK = batchStockSql();
+app.get('/api/items/:id/batches', h((req) => {
+  // ?store_id= / ?stores=A|B: only what lies in those stores, once the product was moved between stores.
+  const one = Number(req.query.store_id);
+  const set = one > 0 ? new Set([one]) : storeTf.storeSet(req.query.stores);
+  if (set && storeTf.hasMoves(Number(req.params.id))) {
+    return (storeTf.batchesOfStores(Number(req.params.id), set) as Row[]).sort((a, b) => String(a.expiry ?? '').localeCompare(String(b.expiry ?? '')) || String(a.batch ?? '').localeCompare(String(b.batch ?? '')));
+  }
+  return db.prepare(`SELECT * FROM (${BATCH_STOCK}) bs WHERE bs.item_id=? ORDER BY bs.expiry, bs.batch`).all(req.params.id);
+}));
 /** Batch sticker barcode → the batch (read only). "BT000123" = batch id 123 (printed by Batch Detail →
  *  Print Sticker); otherwise an exact batch number, only when it belongs to a single batch. */
 app.get('/api/batches/scan/:code', h((req) => {

@@ -183,6 +183,27 @@ CREATE TABLE IF NOT EXISTS stores (
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 INSERT OR IGNORE INTO stores (id, name, short_name, is_system) VALUES (1, 'MAIN STORE', 'MAIN', 1);
+-- STORE TRANSFER (Transactions → Stock Issue, party STORE T/F): goods moved from one store to another. No ledger effect.
+CREATE TABLE IF NOT EXISTS store_transfer_series (id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL);
+INSERT INTO store_transfer_series (code, name) SELECT 'ST00', 'STORE TRANSFER' WHERE NOT EXISTS (SELECT 1 FROM store_transfer_series);
+CREATE TABLE IF NOT EXISTS store_transfers (
+  id INTEGER PRIMARY KEY, no TEXT NOT NULL, date TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'RETAIL',
+  mr_id INTEGER, from_store INTEGER NOT NULL, to_store INTEGER NOT NULL, tax INTEGER NOT NULL DEFAULT 0, remark TEXT NOT NULL DEFAULT '',
+  qty REAL NOT NULL DEFAULT 0, gross REAL NOT NULL DEFAULT 0, discount REAL NOT NULL DEFAULT 0, taxable REAL NOT NULL DEFAULT 0,
+  tax_amt REAL NOT NULL DEFAULT 0, net REAL NOT NULL DEFAULT 0,
+  created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+  modified_by TEXT NOT NULL DEFAULT '', modified_at TEXT, modify_count INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS store_transfer_items (
+  id INTEGER PRIMARY KEY,
+  transfer_id INTEGER NOT NULL REFERENCES store_transfers(id) ON DELETE CASCADE,
+  item_id INTEGER NOT NULL REFERENCES items(id),
+  batch_id INTEGER, batch TEXT NOT NULL DEFAULT '', expiry TEXT NOT NULL DEFAULT '', qty REAL NOT NULL,
+  rate REAL NOT NULL DEFAULT 0, disc_pct REAL NOT NULL DEFAULT 0, mrp REAL NOT NULL DEFAULT 0, gst_rate REAL NOT NULL DEFAULT 0,
+  amount REAL NOT NULL DEFAULT 0, tax REAL NOT NULL DEFAULT 0, gross REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS ix_sti_item ON store_transfer_items(item_id);
+CREATE INDEX IF NOT EXISTS ix_sti_transfer ON store_transfer_items(transfer_id);
 `;
 // New columns on existing tables (ignored when they already exist).
 const COMPANY_ALTERS = [
@@ -232,6 +253,9 @@ const COMPANY_ALTERS = [
   "ALTER TABLE bills ADD COLUMN created_by_name TEXT NOT NULL DEFAULT ''",
   'ALTER TABLE bills ADD COLUMN print_count INTEGER NOT NULL DEFAULT 0',
   'ALTER TABLE bills ADD COLUMN modify_count INTEGER NOT NULL DEFAULT 0',
+  // STORE TRANSFER: the store this line's goods left / came into, only when they had been moved there (NULL = the product's own store).
+  'ALTER TABLE bill_items ADD COLUMN store_id INTEGER',
+  'CREATE INDEX IF NOT EXISTS ix_bi_store ON bill_items(item_id) WHERE store_id IS NOT NULL',
 ];
 
 export const SYS = {

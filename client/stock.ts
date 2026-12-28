@@ -281,11 +281,21 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
   let view: Item[] = [];
   let sel = 0;
 
+  /** Products moved by a store transfer: what lies in the stores other than their own. */
+  let moved = new Map<number, { name: string; qty: number; gross: number }[]>();
+  const isHome = (it: Item) => stores.includes(it.store_name || 'MAIN STORE');
   /** Is the product kept in one of the chosen stores? */
-  const inStores = (it: Item) => stores.includes(it.store_name || 'MAIN STORE');
+  const inStores = (it: Item) => isHome(it) || !!moved.get(it.id)?.some((s) => stores.includes(s.name));
+  /** Of a whole quantity / weight, the part in the chosen stores: own store = the whole less the other stores. */
+  const share = (it: Item, whole: number, k: 'qty' | 'gross') => {
+    const away = moved.get(it.id);
+    if (!away) return isHome(it) ? whole : 0;
+    const sum = (l: { qty: number; gross: number }[]) => l.reduce((t, s) => t + s[k], 0);
+    return Math.round(((isHome(it) ? whole - sum(away) : 0) + sum(away.filter((s) => stores.includes(s.name)))) * 1000) / 1000;
+  };
   /** Stock in the chosen stores. */
-  const stockOf = (it: Item) => (inStores(it) ? it.stock : 0);
-  const weightOf = (it: Item) => (inStores(it) ? weights.get(it.id)?.gross ?? 0 : 0);
+  const stockOf = (it: Item) => share(it, it.stock, 'qty');
+  const weightOf = (it: Item) => share(it, weights.get(it.id)?.gross ?? 0, 'gross');
   const wt3 = (n: number) => (Math.abs(n) < 0.0005 ? '-' : n.toFixed(3));
   /** A jewellery item saved with a weight unit (GRM …) still has its stock in pieces. */
   const unitOf = (it: Item) => {
@@ -308,9 +318,11 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
       const co = await api<any>('/company');
       isJewel = isJewellery(co.business_type);
     } catch { }
-    const [items, stock] = await Promise.all([api<Item[]>('/items'),
+    const [items, away, stock] = await Promise.all([api<Item[]>('/items'),
+      api<{ item_id: number; stores: { name: string; qty: number; gross: number }[] }[]>('/items/store-stock'),
       isJewel ? api<(Wt & { item_id: number })[]>('/items/jewel-stock').catch(() => []) : Promise.resolve([])]);
     all = items;
+    moved = new Map(away.map((a) => [a.item_id, a.stores]));
     weights = new Map(stock.map((s) => [s.item_id, s]));
     applyFilter();
   }
@@ -378,16 +390,27 @@ export async function closingStock(initialStores: string[] = ['MAIN STORE'], opt
     if (!it) { side.innerHTML = ''; return; }
     setTimeout(() => {
       if (seq !== batchSeq) return;
-      Promise.all([api<any[]>(`/items/${it.id}/batches`),
+      Promise.all([api<any[]>(`/items/${it.id}/batches?stores=${encodeURIComponent(stores.join('|'))}`),
         isJewel ? api<(Wt & { ref: string })[]>(`/items/${it.id}/jewel-refs`).catch(() => []) : Promise.resolve([])]).then(([bs, refs]) => {
         if (seq !== batchSeq) return;
         const refWt = new Map(refs.map((r) => [r.ref, r as Wt]));
         const keyOf = (b: any) => String(b.batch ?? '').trim().toUpperCase();
-        const untagged = bs.filter((b) => !refWt.has(keyOf(b)) && (b.stock ?? 0) > 0);
+        const untagged = bs.filter((b) => !refWt.has(keyOf(b)) && (b.total_stock ?? b.stock ?? 0) > 0);
         const whole = weights.get(it.id) ?? NO_WT;
         const rest = (k: keyof Wt) => whole[k] - refs.reduce((s, r) => s + r[k], 0);
-        const batchWt = (b: any): Wt => refWt.get(keyOf(b))
+        const wholeWt = (b: any): Wt => refWt.get(keyOf(b))
           ?? (untagged.length === 1 && untagged[0] === b ? { gross: rest('gross'), net: rest('net'), stone: rest('stone') } : NO_WT);
+        // A batch lying in more than one store: its weight goes with its pieces.
+        const pieces = (b: any) => (b.total_stock == null ? 1 : b.total_stock ? b.stock / b.total_stock : 0);
+        const batchWt = (b: any): Wt => {
+          const x = wholeWt(b);
+          let part = pieces(b);
+          // The one untagged batch: what the chosen stores hold less their tagged pieces, so it adds up to the list.
+          if (b.total_stock != null && !refWt.has(keyOf(b)) && x.gross) {
+            part = (weightOf(it) - bs.reduce((s, t) => s + (refWt.get(keyOf(t))?.gross ?? 0) * pieces(t), 0)) / x.gross;
+          }
+          return { gross: x.gross * part, net: x.net * part, stone: x.stone * part };
+        };
         const filteredBs = (inStock || stockStatus === 'available') ? bs.filter((b) => (b.stock ?? 0) > 0) : bs;
         if (isJewel && filteredBs.length) {
           side.innerHTML = `<div class="g h"><span>BATCH</span><span class="n">PCS</span><span class="n">GROSS WT</span><span class="n">NET WT</span><span class="n">STONE WT</span></div>
@@ -927,11 +950,14 @@ const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 export type ItemViewMode = 'register' | 'monthly' | 'weekly' | 'daily' | 'summary';
 
 interface RegRow {
-  bill_id: number; type: string; no: string; date: string; party: string; walkin: string; batch: string; expiry: string;
+  /** null on a store transfer (type STORE_TF), which has transfer_id. */
+  bill_id: number | null; transfer_id?: number; type: string; no: string; date: string; party: string; walkin: string; batch: string; expiry: string;
   qty: number; free: number; rate: number; disc_pct: number; mrp: number; amount: number; receive: number; issue: number; balance: number;
 }
 interface Register {
   item: Item; rows: RegRow[];
+  /** The product was moved between stores: rows and totals are of the chosen stores. */
+  moved?: boolean;
   summary: { opening: { qty: number; value: number | null }; sales: { qty: number; amount: number }; purchase: { qty: number; amount: number }; other: { qty: number }; balance: { qty: number; value: number | null } };
 }
 
@@ -1053,12 +1079,13 @@ export async function itemView(
   let sel = 0;
   let lines: ItemViewLine[] = [];
   let d: Register | null = null;
-  const main = stores.includes(it.store_name || 'MAIN STORE');
+  let main = stores.includes(it.store_name || 'MAIN STORE');
   const u = (it.unit ?? '').toUpperCase();
   const v2 = (n: number | null) => (n == null ? '****' : f2(n));
 
   const loadData = async () => {
-    d = await api<Register>(`/items/${it.id}/stock-register?from=${from}&to=${to}`);
+    d = await api<Register>(`/items/${it.id}/stock-register?from=${from}&to=${to}&stores=${encodeURIComponent(stores.join('|'))}`);
+    if (d.moved) main = true;
     buildLines();
   };
 
@@ -1085,7 +1112,7 @@ export async function itemView(
 
     if (curView === 'register') {
       lines = rows.map((r) => ({
-        key: `${r.bill_id}_${r.no}`,
+        key: `${r.bill_id ?? `T${r.transfer_id}`}_${r.no}`,
         cells: [r.no, dmy(r.date).slice(0, 5), (r.walkin ? `${r.party} (${r.walkin})` : r.party).toUpperCase(), qty(r.receive), qty(r.issue), qty(r.balance)],
         receive: r.receive,
         issue: r.issue,
@@ -1214,6 +1241,7 @@ export async function itemView(
         { name: 'PURCHASE', types: ['PURCHASE'] },
         { name: 'PURCHASE RETURN', types: ['PURCHASE_RETURN'] },
         { name: 'CHALLAN / OTHER', types: ['SALE_CHALLAN', 'PURCHASE_CHALLAN'] },
+        ...(rows.some((r) => r.type === 'STORE_TF') ? [{ name: 'STORE T/F', types: ['STORE_TF'] }] : []),
       ];
       for (const g of groups) {
         const list = rows.filter((r) => g.types.includes(r.type));
@@ -1360,12 +1388,23 @@ export async function itemView(
     if (el) { sel = Number(el.dataset.i); draw(); }
   });
 
+  /** Enter / double click on a register line: its bill, or the store transfer. */
+  function openRow(cur: RegRow) {
+    if (cur.type === 'STORE_TF' && cur.transfer_id) {
+      const id = cur.transfer_id;
+      import('./storetransfer.ts').then((m) => (canAction('transfer.list')
+        ? m.stockIssue('', id, () => loadData().then(() => { sel = Math.min(sel, Math.max(0, lines.length - 1)); draw(); }).catch(() => { }))
+        : m.printTransfer(id))).catch((e) => toast((e as Error).message, true));
+      return;
+    }
+    const bills = (main && d ? d.rows : []).filter((r) => r.bill_id != null).map((r) => ({ id: r.bill_id!, type: r.type })).filter((b, i, a) => a.findIndex((x) => x.id === b.id) === i);
+    import('./billview.ts').then((m) => m.billAlteration(bills, bills.findIndex((b) => b.id === cur.bill_id)));
+  }
+
   rowsBox.addEventListener('dblclick', () => {
     const curLine = lines[sel];
     if (curView === 'register' && curLine?.regRow) {
-      const rows = main && d ? d.rows : [];
-      const bills = rows.map((r) => ({ id: r.bill_id, type: r.type })).filter((b, i, a) => a.findIndex((x) => x.id === b.id) === i);
-      import('./billview.ts').then((m) => m.billAlteration(bills, bills.findIndex((b) => b.id === curLine.regRow!.bill_id)));
+      openRow(curLine.regRow);
     } else if ((curView === 'monthly' || curView === 'weekly' || curView === 'daily') && curLine?.from && curLine?.to) {
       from = curLine.from;
       to = curLine.to;
@@ -1391,9 +1430,7 @@ export async function itemView(
     if (k === 'Enter') {
       const curLine = lines[sel];
       if (curView === 'register' && curLine?.regRow) {
-        const rows = main && d ? d.rows : [];
-        const bills = rows.map((r) => ({ id: r.bill_id, type: r.type })).filter((b, i, a) => a.findIndex((x) => x.id === b.id) === i);
-        import('./billview.ts').then((m) => m.billAlteration(bills, bills.findIndex((b) => b.id === curLine.regRow!.bill_id)));
+        openRow(curLine.regRow);
         return true;
       }
       if ((curView === 'monthly' || curView === 'weekly' || curView === 'daily') && curLine?.from && curLine?.to) {
