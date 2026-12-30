@@ -491,7 +491,22 @@ function renderQuick() {
   if (!quick.length) quick = QUICK.filter((q) => works(q.action));
   rpSel = Math.max(0, Math.min(rpSel, Math.max(0, quick.length - 1)));
   rp.innerHTML = quick.map((q, i) => `<div class="rp-btn${i === rpSel ? ' focus' : ''}" data-i="${i}"><span class="rp-no">${i + 1}</span>${esc(q.label)}</div>`).join('');
+  showQuick();
 }
+/** A short screen cannot hold every button: scroll the panel so the highlighted one is in view. */
+function showQuick() {
+  const b = rp.children[rpSel] as HTMLElement | undefined;
+  if (!b) return;
+  const box = rp.getBoundingClientRect(), r = b.getBoundingClientRect();
+  if (r.top < box.top) rp.scrollTop -= box.top - r.top + 3;
+  else if (r.bottom > box.bottom) rp.scrollTop += r.bottom - box.bottom + 3;
+}
+/** How many buttons PgUp / PgDn move: one panel-full. */
+function quickPage() {
+  const h = (rp.children[0] as HTMLElement | undefined)?.offsetHeight ?? 0;
+  return h ? Math.max(1, Math.floor(rp.clientHeight / (h + 3)) - 1) : 1;
+}
+window.addEventListener('resize', () => showQuick());
 
 /** Ask for a shortcut number 1..max; null when cancelled or out of range. */
 async function askQuickNo(label: string, max: number, def: number): Promise<number | null> {
@@ -748,6 +763,11 @@ document.addEventListener('keydown', async (e) => {
   if (k === 'F10') { e.preventDefault(); menuActive = true; barFocus = 0; renderMenu(); return; }
   // Main screen: arrows walk the quick panel, letters open menus.
   if (k === 'ArrowDown' || k === 'ArrowUp') { rpSel = (rpSel + (k === 'ArrowDown' ? 1 : -1) + quick.length) % quick.length; renderQuick(); e.preventDefault(); return; }
+  if (['PageDown', 'PageUp', 'Home', 'End'].includes(k)) {
+    const to = k === 'Home' ? 0 : k === 'End' ? quick.length - 1 : rpSel + (k === 'PageDown' ? quickPage() : -quickPage());
+    rpSel = Math.max(0, Math.min(to, quick.length - 1));
+    renderQuick(); e.preventDefault(); return;
+  }
   if (k === 'Enter' && quick[rpSel]) { e.preventDefault(); run(quick[rpSel].action, quick[rpSel].label); return; }
   // Allow digit keys 1-9 to trigger right panel shortcuts directly (Marg standard)
   if (/^[1-9]$/.test(k)) {
