@@ -458,10 +458,10 @@ body.boot #bootfoot { display: flex; justify-content: space-between; align-items
 .rv-head .vt { color: var(--marg-red); }
 .win.marg .rv-head input { font-size: 19px; width: 100%; }
 .win.marg .rv-head input.date { width: 140px; }
-.rv-cols { display: grid; grid-template-columns: 1fr 190px 130px 130px; font-size: 19px; color: var(--marg-lbl); border-bottom: 1px solid #333; padding: 0 24px 0 0; }
+.rv-cols { display: grid; grid-template-columns: 1fr 160px 120px 120px; font-size: 19px; color: var(--marg-lbl); border-bottom: 1px solid #333; padding: 0 24px 0 0; }
 .rv-cols span { text-align: right; padding-right: 8px; }
 .rv-lines { flex: 1; overflow: auto; padding: 14px 0 0 24px; font-size: 19px; }
-.rv-lines .ln { display: grid; grid-template-columns: 40px 1fr 190px 130px 130px; align-items: center; padding-right: 24px; }
+.rv-lines .ln { display: grid; grid-template-columns: 40px minmax(0, 1fr) 160px 120px 120px; align-items: center; padding-right: 24px; }
 .rv-lines .bal { text-align: right; color: #1f6fb0; padding-right: 8px; }
 .rv-lines .n, .rv-lines input.amt { text-align: right; }
 .win.marg .rv-lines input { font-size: 19px; width: 100%; }

@@ -8,7 +8,7 @@ import { api, esc, toast, h, today, money, openWin } from './ui.ts';
 import { margBar, margPop } from './margui.ts';
 import { creditStatus, creditBadge } from './creditlimit.ts';
 import { pickParty } from './sale.ts';
-import { canAction, canBackdate, session, NO_DATE } from './session.ts';
+import { canAction, canBackdate, canDelete, session, NO_DATE, NO_DELETE } from './session.ts';
 import { type Ledger } from './masters.ts';
 
 interface Pending { id: number; no: string; ref: string; date: string; net: number; balance: number; days: number }
@@ -423,18 +423,27 @@ function voucherHtml(c: any, v: Saved, o: PrintOpts) {
  * party line → amount → BILL ADJUSTMENT → the other ledger (cash / bank, Sales Return,
  * Purchase Return) → narration. Journal: any number of Dr / Cr lines until they balance.
  */
-export async function receiptEntry(type: VType = 'RECEIPT') {
+export async function receiptEntry(type: VType = 'RECEIPT', voucherId?: number) {
+  // VOUCHER MODIFICATION: the same screen, filled with the saved voucher.
+  const old = voucherId ? await api<any>(`/vouchers/${voucherId}`) : null;
+  if (old) type = old.type;
+  const mod = !!old;
   const cfg = CFG[type];
   const journal = type === 'JOURNAL';
+  // A journal, and any voucher being modified, has free lines: every Dr / Cr, ledger and amount can change.
+  const free = journal || mod;
   const contra = type === 'CONTRA';
   const named = cfg.other && cfg.other !== 'cash';
   const [company, modes, all] = await Promise.all([api<any>('/company'), api<Ledger[]>('/payment-modes'),
-    named ? api<Ledger[]>('/ledgers') : Promise.resolve([] as Ledger[])]);
+    named || mod ? api<Ledger[]>('/ledgers') : Promise.resolve([] as Ledger[])]);
   const defOther = () => (cfg.other === 'cash' ? modes[0] ?? null
     : all.find((l) => l.name.toLowerCase() === cfg.other!.toLowerCase()) ?? null);
-  const w = openWin('VOUCHER ENTRY', 'full', '');
+  const heading = mod ? 'VOUCHER MODIFICATION' : 'VOUCHER ENTRY';
+  const w = openWin(heading, 'full', '');
   w.el.classList.add('marg');
-  w.setFoot('<span><b>F8</b>-Multi Narration Voucher</span><span><b>F9</b>-Single Narration Voucher</span><span>Current-Single</span>');
+  w.setFoot(mod
+    ? '<span><b>Enter</b>-Next</span><span><b>D / C / Space</b>-Change Dr Cr</span><span><b>Insert</b>-Insert Row</span><span><b>Ctrl+Del</b>-Delete Row</span><span><b>End / Ctrl+W</b>-Save</span><span><b>Ctrl+D</b>-Delete Voucher</span>'
+    : '<span><b>F8</b>-Multi Narration Voucher</span><span><b>F9</b>-Single Narration Voucher</span><span>Current-Single</span>');
   const screen = h('div', { class: 'rv-screen' });
   screen.innerHTML = `
     <div class="rv-main">
@@ -454,7 +463,7 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
       <div class="rv-title">${cfg.title}</div>
     </div>
     <div class="rv-status"></div>`;
-  screen.prepend(margBar('VOUCHER ENTRY'));
+  screen.prepend(margBar(heading));
   w.body.append(screen);
   const $ = (s: string) => screen.querySelector(s) as HTMLInputElement;
   const dateI = $('[data-f=date]'), noI = $('[data-f=no]'), narrI = $('[data-f=narr]');
@@ -464,6 +473,7 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
   let lines: Line[] = [];
   let dirty = false;
   let busy = false;
+  let adjChanged = false;   // modify: bill adjustments are re-written only when a line they depend on changed
 
   const real = () => lines.filter((l) => l.ledger && l.amount);
   const total = (s: Side) => r2(real().filter((l) => l.side === s).reduce((t, l) => t + l.amount, 0));
@@ -478,10 +488,10 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
     const box = screen.querySelector('.rv-lines')!;
     box.innerHTML = lines.map((l, i) => {
       // Single-entry vouchers show subsequent lines only once the party amount is in, as in MARG.
-      if (!journal && (i === 0 ? !l.ledger : !lines[0].amount)) return '';
+      if (!free && (i === 0 ? !l.ledger : !lines[0].amount)) return '';
       const amt = l.ledger ? `<span><input class="amt" data-l="a${i}" value="${l.amount ? f2(l.amount) : ''}" autocomplete="off"></span>` : '<span></span>';
       const nm = `<input data-l="n${i}" value="${esc(l.ledger?.name.toUpperCase() ?? '')}" readonly>`;
-      const side = journal ? `<input class="side" data-l="s${i}" value="${l.side}" readonly>` : l.side;
+      const side = free ? `<input class="side" data-l="s${i}" value="${l.side}" readonly>` : l.side;
       return `<div class="ln"><span>${side}</span><span class="nm">${nm}</span><span class="bal">${l.ledger ? drcr(l.ledger.balance) : ''}</span>
         ${l.side === 'Dr' ? `${amt}<span></span>` : `<span></span>${amt}`}</div>`;
     }).join('');
@@ -501,7 +511,7 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
   }
   const loadPending = async (l: Line) => {
     l.pending = !contra && l.ledger && (journal || l === lines[0])
-      ? await api<Pending[]>(`/ledgers/${l.ledger.id}/pending-bills?kind=${kindOf(l.side)}`) : [];
+      ? await api<Pending[]>(`/ledgers/${l.ledger.id}/pending-bills?kind=${kindOf(l.side)}${mod ? `&exclude=${voucherId}` : ''}`) : [];
   };
   function autoNarr() {
     if (narrI.value && narrI.dataset.auto !== '1') return;
@@ -518,23 +528,23 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
       const ln = lines[i];
       if (!l) {
         if (!journal && i === 0 && !ln.ledger) { dateI.focus(); dateI.select(); }
-        else focusL(journal && !ln.ledger ? `s${i}` : `n${i}`);
+        else focusL(free && !ln.ledger ? `s${i}` : `n${i}`);
         return;
       }
-      if (!journal && i >= 1 && lines[0].ledger?.id === l.id) {
+      if (!free && i >= 1 && lines[0].ledger?.id === l.id) {
         toast(`Debit and Credit cannot be the same ledger (${l.name}). Choose a different account.`, true);
         focusL(`n${i}`);
         return;
       }
-      if ((type === 'RECEIPT' || type === 'PAYMENT') && i === 0 && modes.some((m) => m.id === l.id)) {
+      if (!mod && (type === 'RECEIPT' || type === 'PAYMENT') && i === 0 && modes.some((m) => m.id === l.id)) {
         toast(`In ${cfg.label} voucher, Line 1 is the Party/Customer (e.g. RAM). Cash/Bank is on Line 2. (Use F7-Contra for Cash/Bank transfers).`, true);
         focusL('n0');
         return;
       }
+      if (ln.ledger?.id !== l.id) { if (ln.adj.length || i === 0) adjChanged = true; ln.adj = []; before.delete(ln); }
       ln.ledger = l;
-      ln.adj = [];
-      if (!journal && i === 0 && !ln.amount) ln.amount = 0;
-      if (!journal && i >= 1 && !ln.amount) {
+      if (!free && i === 0 && !ln.amount) ln.amount = 0;
+      if (!free && i >= 1 && !ln.amount) {
         const partyTotal = total(cfg.first);
         const balTotalSoFar = real().filter((x, idx) => idx !== i && x.side === flip(cfg.first)).reduce((s, x) => s + x.amount, 0);
         const rem = r2(partyTotal - balTotalSoFar);
@@ -543,7 +553,7 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
       dirty = true;
       await loadPending(ln);
       // If line 0 is selected and matches line 1, switch line 1 to another mode or clear it
-      if (!journal && i === 0 && lines[1]?.ledger?.id === l.id) {
+      if (!free && i === 0 && lines[1]?.ledger?.id === l.id) {
         lines[1].ledger = modes.find((m) => m.id !== l.id) ?? null;
       }
       renderLines();
@@ -552,20 +562,40 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
     } finally { busy = false; }
   }
 
+  /**
+   * A new amount starts a new voucher line's bill adjustment again. A saved one (modify) keeps
+   * what it had adjusted, as far as the new amount covers it, until it is changed on screen.
+   */
+  const before = new Map<Line, Adj[]>();   // the adjustment as it was, while its amount is being retyped
+  function setAmount(i: number, v: number) {
+    const ln = lines[i];
+    if (v === ln.amount) return;
+    if (ln.adj.length || ln.pending.length) adjChanged = true;
+    ln.amount = v; dirty = true;
+    if (!mod) { ln.adj = []; return; }
+    if (!before.has(ln)) before.set(ln, ln.adj);
+    let left = v;
+    ln.adj = before.get(ln)!.map((a) => { const amount = r2(Math.min(a.amount, left)); left = r2(left - amount); return { ...a, amount }; })
+      .filter((a) => a.amount > 0);
+  }
+
   async function amountStep(i: number) {
     const ln = lines[i];
     const v = r2(Number($(`[data-l=a${i}]`).value || 0));
     if (v <= 0) { toast('Enter the amount', true); focusL(`a${i}`); return; }
-    if (v !== ln.amount) ln.adj = [];          // a new amount starts the adjustment again
-    ln.amount = v;
+    setAmount(i, v);
     if (busy) return;
     busy = true;
     try {
       // Parties with unsettled bills get BILL ADJUSTMENT, as in MARG.
-      if (ln.pending.length || ln.adj.length) ln.adj = await billAdjustment(ln.ledger!, v, ln.pending, ln.adj, ln.side);
+      // Modify: only a changed line (or one with nothing adjusted yet) asks again on Enter.
+      if ((ln.pending.length || ln.adj.length) && (!mod || before.has(ln) || !ln.adj.length)) {
+        ln.adj = await billAdjustment(ln.ledger!, v, ln.pending, ln.adj, ln.side);
+        adjChanged = true; before.delete(ln);
+      }
     } finally { busy = false; }
     autoNarr();
-    if (!journal) {
+    if (!free) {
       if (i === 0) {
         if (lines.length < 2) {
           lines.push({ ...blank(flip(cfg.first)), ledger: defOther(), amount: v });
@@ -619,6 +649,8 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
     // Journal: the next line takes the opposite side and the difference.
     const d = r2(total('Dr') - total('Cr'));
     const last = lines[lines.length - 1];
+    // Modify: Enter walks down the saved lines before going to the narration.
+    if (mod && i < lines.length - 1 && lines[i + 1].ledger) { renderLines(); focusL(`s${i + 1}`); return; }
     if (!d) { if (!last.ledger && lines.length > 1) lines.pop(); renderLines(); narrI.focus(); return; }
     const side: Side = d > 0 ? 'Cr' : 'Dr';
     if (!last.ledger) Object.assign(last, blank(side, Math.abs(d)));
@@ -631,7 +663,7 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
   async function setSide(i: number, side: Side) {
     const ln = lines[i];
     if (ln.side === side) return;
-    ln.side = side; ln.adj = []; dirty = true;
+    ln.side = side; ln.adj = []; dirty = true; adjChanged = true;
     await loadPending(ln);
     renderLines(); renderStatus().catch(() => {});
     focusL(`s${i}`);
@@ -640,7 +672,7 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
   let finishing = false;
   async function finishStep() {
     if (finishing) return;               // a second Enter while saving must not open another box
-    if (journal) {
+    if (free) {
       const dr = total('Dr'), cr = total('Cr');
       if (real().length < 2 || !dr) { toast('Enter at least one debit and one credit', true); return; }
       if (dr !== cr) { toast(`Debit (${f2(dr)}) and Credit (${f2(cr)}) do not match`, true); return; }
@@ -666,6 +698,7 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
     if (act === 'exit') { dirty = false; w.close(); return; }
     const saved = await save();
     if (!saved) return;
+    if (mod && act !== 'print') { w.close(); return; }
     if (act === 'print') {
       let opts: PrintOpts = { heads: true, bills: true, copies: 1 };
       for (;;) {
@@ -682,7 +715,8 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
         break;
       }
     }
-    await reset();
+    if (mod) w.close();
+    else await reset();
   }
 
   async function save(): Promise<Saved | null> {
@@ -694,10 +728,11 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
       const body = {
         type, no: noI.value.trim(), date, narration: narrI.value,
         lines: ls.map((l) => ({ ledger_id: l.ledger!.id, debit: l.side === 'Dr' ? l.amount : 0, credit: l.side === 'Cr' ? l.amount : 0 })),
-        adjustments: ls.flatMap((l) => l.adj.map((a) => ({ bill_id: a.bill?.id ?? null, amount: a.amount, remark: a.remark }))),
+        adjustments: mod && !adjChanged ? undefined : ls.flatMap((l) => l.adj.map((a) => ({ bill_id: a.bill?.id ?? null, amount: a.amount, remark: a.remark }))),
       };
       const amount = total('Dr');
-      const res = await api<{ id: number; no: string }>('/vouchers', { method: 'POST', body });
+      const res = mod ? await api<{ id: number; no: string }>(`/vouchers/${voucherId}`, { method: 'PUT', body })
+        : await api<{ id: number; no: string }>('/vouchers', { method: 'POST', body });
       toast(`${cfg.label} ${res.no} saved — ${money(amount)}`);
       dirty = false;
       return { type, no: res.no, date: body.date, lines: ls, amount, narration: body.narration };
@@ -717,6 +752,29 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
     dateI.focus(); dateI.select();
   }
 
+  /** Modify: put the saved voucher on the screen. */
+  async function load() {
+    const byId = new Map(all.map((l) => [l.id, l]));
+    lines = old.lines.map((l: any): Line => ({
+      side: l.debit ? 'Dr' : 'Cr', amount: r2(l.debit || l.credit), adj: [], pending: [],
+      ledger: byId.get(l.ledger_id) ?? ({ id: l.ledger_id, name: l.ledger, balance: 0, group_name: '', phone: '' } as unknown as Ledger),
+    }));
+    if (!journal) lines.sort((a, b) => Number(a.side !== cfg.first) - Number(b.side !== cfg.first));   // party line first
+    for (const l of lines) await loadPending(l);
+    for (const a of old.adjustments ?? []) {
+      const ln = lines.find((l) => l.pending.some((p) => p.id === a.bill_id)) ?? lines.find((l) => l.pending.length) ?? lines[0];
+      const bill = a.bill_id ? ln.pending.find((p) => p.id === a.bill_id)
+        ?? { id: a.bill_id, no: a.bill_no, ref: a.bill_no, date: a.bill_date, net: a.bill_net, balance: a.amount, days: 0 } : null;
+      ln.adj.push({ bill, amount: a.amount, remark: a.remark ?? '' });
+    }
+    noI.value = old.no; noI.readOnly = true;
+    dateI.value = dmy(old.date);
+    narrI.value = old.narration ?? ''; narrI.dataset.auto = '0';
+    showDay(); renderLines(); renderStatus().catch(() => {});
+    dirty = false;
+    focusL('s0');
+  }
+
   dateI.addEventListener('input', showDay);
   narrI.addEventListener('input', () => { narrI.dataset.auto = '0'; });
   const linesBox = screen.querySelector('.rv-lines') as HTMLElement;
@@ -731,12 +789,32 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
     else if (f === 'a') focusL(`a${i}`);
     else if (f === 's') focusL(`s${i}`);
   });
-  const firstStep = () => (journal ? focusL('s0') : lines[0].ledger ? focusL('a0') : ledgerStep(0));
+  // Keep the amount as it is typed, so that Save never misses a figure that was not followed by Enter.
+  linesBox.addEventListener('input', (e) => {
+    const l = (e.target as HTMLInputElement).dataset?.l;
+    if (!mod || !l || l[0] !== 'a') return;
+    setAmount(Number(l.slice(1)), r2(Number((e.target as HTMLInputElement).value || 0)));
+    for (const s of ['Dr', 'Cr'] as const) (screen.querySelector(`.tot .${s.toLowerCase()}`) as HTMLElement).textContent = total(s) ? f2(total(s)) : '';
+  });
+  linesBox.addEventListener('dblclick', (e) => {
+    const l = (e.target as HTMLInputElement).dataset?.l;
+    if (l && l[0] === 's') setSide(Number(l.slice(1)), flip(lines[Number(l.slice(1))].side));
+  });
+  const firstStep = () => (free ? focusL('s0') : lines[0].ledger ? focusL('a0') : ledgerStep(0));
 
   w.onKey = (e, k) => {
     const t = e.target as HTMLElement;
     if ((k === 'Ctrl+W' || k === 'End') && real().length >= 2) { finishStep(); return true; }
-    if ((t === dateI || t === noI) && SWITCH[k]) {
+    if (k === 'Ctrl+D' && mod) {
+      if (!canDelete()) { toast(NO_DELETE, true); return true; }
+      import('./margui.ts').then(({ margConfirm }) => margConfirm(`Delete ${cfg.label} ${noI.value}`)).then(async (y) => {
+        if (!y) return;
+        try { await api(`/vouchers/${voucherId}`, { method: 'DELETE' }); toast('Voucher deleted'); dirty = false; w.close(); }
+        catch (err) { toast((err as Error).message, true); }
+      });
+      return true;
+    }
+    if (!mod && (t === dateI || t === noI) && SWITCH[k]) {
       const to = SWITCH[k];
       if (to === type) return true;
       if (!canAction(`voucher.new:${to}`)) { toast(`Access denied — role ${session()?.role ?? ''} cannot enter ${CFG[to].label}`, true); return true; }
@@ -765,7 +843,7 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
         if (k === 'Enter') {
           // An empty last line on a balanced journal ends the entry.
           if (!ln.ledger && i > 0 && i === lines.length - 1 && total('Dr') === total('Cr')) { lines.pop(); renderLines(); narrI.focus(); return true; }
-          if (ln.ledger) focusL(`a${i}`); else ledgerStep(i);
+          if (ln.ledger) focusL(mod ? `n${i}` : `a${i}`); else ledgerStep(i);
           return true;
         }
         if (k === 'ArrowUp' && i > 0) { focusL(`a${i - 1}`); return true; }
@@ -773,7 +851,7 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
       }
       if (f === 'n') {
         if (k === 'Enter') {
-          if (!ln.ledger || (!journal && i >= 1 && lines[0].ledger?.id === ln.ledger.id)) {
+          if (!ln.ledger || (!free && i >= 1 && lines[0].ledger?.id === ln.ledger.id)) {
             ledgerStep(i);
             return true;
           }
@@ -781,7 +859,7 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
           return true;
         }
         if (k === 'ArrowUp') {
-          if (journal) focusL(`s${i}`);
+          if (free) focusL(`s${i}`);
           else if (i > 0) focusL(`a${i - 1}`);
           else { dateI.focus(); dateI.select(); }
           return true;
@@ -797,16 +875,23 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
         if (k === 'Enter') { amountStep(i); return true; }
         if (k === 'ArrowUp' || k === 'Shift+Tab') { focusL(`n${i}`); return true; }
         if (k === 'ArrowDown') {
-          if (journal) focusL(`s${i + 1}`);
+          if (free) { if (i < lines.length - 1) focusL(`s${i + 1}`); else narrI.focus(); }
           else if (i < lines.length - 1 && lines[i + 1]?.ledger) focusL(`n${i + 1}`);
           else if (total('Dr') === total('Cr')) narrI.focus();
           else if (i < lines.length - 1) focusL(`n${i + 1}`);
           return true;
         }
       }
-      if ((k === 'Ctrl+Delete' || k === 'Shift+Delete') && lines.length > (journal ? 1 : 2) && i > 0) {
+      if (k === 'Insert' && free) {
+        // The new row takes the side that is short, with the difference.
+        const short = r2(total('Dr') - total('Cr'));
+        lines.splice(i + 1, 0, blank(short > 0 ? 'Cr' : short < 0 ? 'Dr' : flip(ln.side), Math.abs(short))); dirty = true;
+        renderLines(); focusL(`s${i + 1}`); return true;
+      }
+      if ((k === 'Ctrl+Delete' || k === 'Shift+Delete') && lines.length > (mod ? 2 : journal ? 1 : 2) && (mod || i > 0)) {
+        if (lines[i].adj.length) adjChanged = true;
         lines.splice(i, 1); dirty = true; renderLines(); renderStatus().catch(() => {});
-        focusL(journal ? `s${Math.min(i, lines.length - 1)}` : `n${Math.min(i, lines.length - 1)}`); return true;
+        focusL(free ? `s${Math.min(i, lines.length - 1)}` : `n${Math.min(i, lines.length - 1)}`); return true;
       }
     }
     if (t === narrI) {
@@ -816,10 +901,11 @@ export async function receiptEntry(type: VType = 'RECEIPT') {
     return false;
   };
   w.beforeEsc = async () => {
-    const hasLines = lines.some((l) => l.ledger && l.amount > 0);
+    const hasLines = !mod && lines.some((l) => l.ledger && l.amount > 0);
     if (!dirty && !hasLines) return true;
     const { margConfirm } = await import('./margui.ts');
     return margConfirm('Exit W/o Save');
   };
-  await reset();
+  if (mod) await load();
+  else await reset();
 }

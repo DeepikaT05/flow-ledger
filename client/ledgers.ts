@@ -2,7 +2,7 @@
 // with DEBIT / CREDIT balances "Upto" a date, the Address and Current Status panels, the
 // CUSTOMER STATUS panel, and Enter → LEDGER DISPLAY (FROM / TO, then Ledger · Monthly ·
 // Daily · Summary · Cancel). As in MARG, Enter on a transaction opens it.
-import { api, esc, toast, h, today, money, openWin, fyStart, setFooterAccountNo } from './ui.ts';
+import { api, esc, toast, h, today, money, openWin, fyStart, setFooterAccountNo, reloadOnClose } from './ui.ts';
 import { margBar, margPop } from './margui.ts';
 import { statusHtml, type Status } from './receipt.ts';
 import { creditStatus, creditDot, creditBadge } from './creditlimit.ts';
@@ -938,7 +938,11 @@ async function ledgerView(l: Ledger, view: View, from: string, to: string): Prom
         if (e.source === 'BILL') {
           const bills = lines.filter((y) => y.entry?.source === 'BILL').map((y) => ({ id: y.entry!.source_id, type: y.entry!.vtype }));
           import('./billview.ts').then((m) => m.billAlteration(bills, bills.findIndex((b) => b.id === e.source_id)));
-        } else if (canAction(`voucher.list:${e.vtype}`)) import('./vouchers.ts').then((m) => m.voucherEntry(e.vtype, e.source_id));
+        } else if (canAction(`voucher.list:${e.vtype}`)) import('./vouchers.ts').then((m) => m.voucherEntry(e.vtype, e.source_id)).then(() => reloadOnClose(() => {
+          // Back from the voucher: show the statement with the new figures.
+          const done = w.onClose; w.onClose = undefined; w.close();
+          ledgerView(l, view, from, to).then(() => done?.());
+        }));
         else toast('Access denied — your role cannot modify vouchers', true);
       } else if (x.from && x.to) ledgerView(l, 'ledger', x.from, x.to);   // a month / day opens its entries
     };

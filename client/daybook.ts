@@ -3,7 +3,7 @@
 // REMARK / VOUCHER TOTAL footer, the Voucher Detail panel and the "0994 PRINTING" box.
 // Day book shows everything that happened (sales cash or credit, receipts, contra …);
 // sale book shows only the sales whose money has been received.
-import { api, esc, toast, h, today, money, drcr, openWin, confirmBox, fyStart } from './ui.ts';
+import { api, esc, toast, h, today, money, drcr, openWin, confirmBox, fyStart, reloadOnClose } from './ui.ts';
 import { margBar, margPop } from './margui.ts';
 import { pleaseRelax } from './jewelrates.ts';
 import { pickParty } from './sale.ts';
@@ -857,7 +857,7 @@ export async function bookScreen(kind: Kind) {
       import('./billview.ts').then((m) => m.billAlteration(bills, at, () => load()));
     } else {
       if (!canAction(`voucher.list:${r.vtype}`)) { toast('Access denied — your role cannot modify vouchers', true); return; }
-      import('./vouchers.ts').then((m) => m.voucherEntry(r.vtype, r.source_id));
+      import('./vouchers.ts').then((m) => m.voucherEntry(r.vtype, r.source_id)).then(() => reloadOnClose(() => load()));
     }
   }
 
