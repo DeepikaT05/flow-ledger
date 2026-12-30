@@ -1,7 +1,7 @@
 import { api } from './client';
 import {
   Bill, BillType, Voucher, VoucherType, Ledger, LedgerAccount, LedgerEntryRow, Item, Batch, Company, Group,
-  PendingBill, PartyStatus, Mis,
+  PendingBill, PartyStatus, Mis, Store,
 } from '../types';
 
 const qs = (o: Record<string, string | number | undefined | null>) => {
@@ -55,7 +55,7 @@ export const LedgerService = {
   /** group: one or more account group names, comma separated. */
   list: (group?: string) => api.get<Ledger[]>(`/ledgers${qs({ group })}`),
   get: (id: number) => api.get<Ledger>(`/ledgers/${id}`),
-  create: (l: Record<string, unknown>) => api.post<{ id: number }>('/ledgers', l),
+  create: (l: Record<string, unknown>) => api.post<{ id: number; approval_status?: string }>('/ledgers', l),
   update: (id: number, l: Record<string, unknown>) => api.put<{ ok: boolean }>(`/ledgers/${id}`, l),
   delete: (id: number) => api.delete<{ ok: boolean }>(`/ledgers/${id}`),
   groups: () => api.get<Group[]>('/groups'),
@@ -70,12 +70,14 @@ export const LedgerService = {
 };
 
 export const ItemService = {
-  list: () => api.get<Item[]>('/items'),
+  /** storeId: only what lies in that store. */
+  list: (storeId?: number) => api.get<Item[]>(`/items${qs({ store_id: storeId || undefined })}`),
+  stores: () => api.get<Store[]>('/stores'),
   get: (id: number) => api.get<Item>(`/items/${id}`),
   create: (it: Record<string, unknown>) => api.post<{ id: number }>('/items', it),
   update: (id: number, it: Record<string, unknown>) => api.put<{ ok: boolean }>(`/items/${id}`, it),
   setBarcode: (id: number, barcode: string) => api.put<{ ok: boolean; barcode: string }>(`/items/${id}/barcode`, { barcode }),
-  batches: (itemId: number) => api.get<Batch[]>(`/items/${itemId}/batches`),
+  batches: (itemId: number, storeId?: number) => api.get<Batch[]>(`/items/${itemId}/batches${qs({ store_id: storeId || undefined })}`),
 };
 
 export const ReportService = {

@@ -8,9 +8,10 @@ import { ItemCart } from '../components/ItemCart';
 import { Scanner } from '../components/Scanner';
 import { findByCode, parseJewelCode, JewelTagData } from '../utils/codes';
 import { allocate, fifoOrder } from '../utils/fifo';
+import { autoRoundOff, partyRate } from '../utils/billing';
 import { shareInvoice } from '../utils/invoice';
 import { BillService, LedgerService, ItemService } from '../api/services';
-import { Batch, BillType, Item, Ledger } from '../types';
+import { Batch, BillType, Item, Ledger, Store } from '../types';
 import { BILL, accentOf } from '../labels';
 import { C, R } from '../theme';
 import { useAuth } from '../context/AuthContext';
@@ -61,6 +62,11 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
   const [lines, setLines] = useState<EditLine[]>([]);
   const [oldMetal, setOldMetal] = useState(0);   // jewellery bills made on the ERP: old silver / gold, signed
   const [cdPct, setCdPct] = useState('');
+  const [cdRs, setCdRs] = useState('');        // Cash Discount typed as an amount (wins over the %)
+  const [stores, setStores] = useState<Store[]>([]);
+  const [storeId, setStoreId] = useState(0);   // 0 = each item's own store
+  // What a saved bill had, so modifying it does not lose a hand-typed round off or its links.
+  const saved = React.useRef<{ base: number; cd: number; round: number; calc_type: string; against_bill_id: number | null } | null>(null);
   const [freight, setFreight] = useState('');
   const [other, setOther] = useState('');
   const [payMode, setPayMode] = useState<number>(0);   // 0 = credit, else cash/bank ledger id
@@ -70,7 +76,7 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
   const [allParties, setAllParties] = useState(false);
   const [modes, setModes] = useState<Ledger[]>([]);
   const [items, setItems] = useState<Item[]>([]);
-  const [picker, setPicker] = useState<'' | 'party' | 'item' | 'batch' | 'cart' | 'payMode'>('');
+  const [picker, setPicker] = useState<'' | 'party' | 'item' | 'batch' | 'cart' | 'payMode' | 'store'>('');
   const [scannedJewel, setScannedJewel] = useState<JewelTagData | null>(null);
 
   // Batches of each item on the bill, for FIFO (outward bills never show a batch window).
@@ -86,6 +92,7 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
         const [ls, ms] = await Promise.all([LedgerService.list(), LedgerService.paymentModes().catch(() => [] as Ledger[])]);
         setLedgers(ls);
         setModes(ms);
+        setStores((await ItemService.stores().catch(() => [] as Store[])).filter((s) => s.status !== 'Inactive'));
         if (editId) {
           const b = await BillService.get(editId);
           setNo(b.no); setDate(b.date); setNarration(b.narration ?? ''); setRefNo(b.ref_no ?? ''); setRefDate(b.ref_date ?? '');
@@ -104,7 +111,13 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
           setParty(ls.find((l) => l.id === b.party_id) ?? null);
           setFreight(b.freight ? String(b.freight) : ''); setOther(b.other_charges ? String(b.other_charges) : '');
           setOldMetal(Number(b.old_metal) || 0);
-          if (b.cd_amt && b.taxable) setCdPct(String(r2((b.cd_amt / b.taxable) * 100)));
+          const cd = Number(b.cd_amt) || 0, pct = Number(b.cd_pct) || 0;
+          if (cd) { if (pct && r2((Number(b.taxable) * pct) / 100) === cd) setCdPct(String(pct)); else setCdRs(String(cd)); }
+          setStoreId(Number(b.store_id) || 0);
+          saved.current = {
+            base: r2(Number(b.taxable) + Number(b.tax) + (Number(b.old_metal) || 0) + (Number(b.freight) || 0) + (Number(b.other_charges) || 0)),
+            cd, round: r2(Number(b.round_off) || 0), calc_type: b.calc_type ?? '', against_bill_id: b.against_bill_id ?? null,
+          };
           if (b.payments?.length) {
             setPaySplits(b.payments.map((p) => ({
               ledger_id: p.ledger_id,
@@ -164,9 +177,30 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
   };
   const batchesOf = async (itemId: number) => {
     if (batchCache.current[itemId]) return batchCache.current[itemId];
-    const bs = await ItemService.batches(itemId).catch(() => [] as Batch[]);
+    const bs = await ItemService.batches(itemId, storeId).catch(() => [] as Batch[]);
     batchCache.current[itemId] = bs;
     return bs;
+  };
+
+  const isSaleSide = type.startsWith('SALE') || type === 'COUNTER_SALE';
+  const rateType = isSaleSide ? String(party?.default_selling_rate ?? '').toUpperCase() : '';
+
+  const pickStore = (s: Store) => {
+    setPicker('');
+    batchCache.current = {};
+    setStoreId(s.id);
+  };
+  /** A party billed at Rate A / B re-prices what is already on the bill. */
+  const pickParty = async (p: Ledger) => {
+    setParty(p);
+    setPicker('');
+    const next = isSaleSide ? String(p.default_selling_rate ?? '').toUpperCase() : '';
+    if ((next !== 'A' && next !== 'B' && rateType !== 'A' && rateType !== 'B') || !lines.length) return;
+    const all = await loadItems();
+    setLines((ls) => ls.map((l) => {
+      const it = all.find((i) => i.id === l.item_id);
+      return it && !l.jw ? { ...l, rate: partyRate(it, next, Number(it.sale_rate ?? 0)) } : l;
+    }));
   };
 
   // ---------------------------------------------------------------- cart & scanning
@@ -254,9 +288,10 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
 
   // ---------------------------------------------------------------- item → batch → line
   const startLine = (it: Item, b?: Batch) => {
+    const sale = partyRate(it, rateType, Number(b?.rate ?? it.sale_rate ?? 0));
     const rate = kind.inward
-      ? (type === 'SALE_RETURN' ? Number(b?.rate ?? it.sale_rate ?? 0) : Number(b?.purchase_rate ?? it.purchase_rate ?? 0))
-      : (type === 'PURCHASE_RETURN' ? Number(b?.purchase_rate ?? it.purchase_rate ?? 0) : Number(b?.rate ?? it.sale_rate ?? 0));
+      ? (type === 'SALE_RETURN' ? sale : Number(b?.purchase_rate ?? it.purchase_rate ?? 0))
+      : (type === 'PURCHASE_RETURN' ? Number(b?.purchase_rate ?? it.purchase_rate ?? 0) : sale);
     const line: EditLine = {
       item_id: it.id, item_name: it.name, pack: it.pack, unit: it.unit,
       batch_id: b && b.id ? b.id : null, batch: b?.batch === 'OPENING' ? '' : (b?.batch ?? ''), expiry: b?.expiry ?? '', mrp: Number(b?.mrp ?? it.mrp ?? 0),
@@ -293,7 +328,7 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
   };
 
   const qtyOf = (itemId: number) => lines.filter((l) => l.item_id === itemId).reduce((s, l) => s + Number(l.qty), 0);
-  const outRate = (it: Item) => type === 'PURCHASE_RETURN' ? Number(it.purchase_rate ?? 0) : Number(it.sale_rate ?? 0);
+  const outRate = (it: Item) => type === 'PURCHASE_RETURN' ? Number(it.purchase_rate ?? 0) : partyRate(it, rateType, Number(it.sale_rate ?? 0));
   const setCartQty = (it: Item, update: number | ((cur: number) => number)) => {
     const cur = qtyOf(it.id);
     const next = Math.max(0, typeof update === 'function' ? update(cur) : update);
@@ -326,12 +361,13 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
       const c = lineCalc(l);
       gross += c.gross; taxable += c.taxable; tax += c.tax; qty += Number(l.qty) || 0;
     }
-    const cd = taxable && cdPct ? r2((taxable * (Number(cdPct) || 0)) / 100) : 0;
-    const sub = taxable + oldMetal - cd + tax + (Number(freight) || 0) + (Number(other) || 0);
-    const net = Math.round(sub);
-    const round = r2(net - sub);
+    const cd = cdRs ? r2(Number(cdRs) || 0) : taxable && cdPct ? r2((taxable * (Number(cdPct) || 0)) / 100) : 0;
+    const base = r2(r2(taxable) + r2(tax) + oldMetal + (Number(freight) || 0) + (Number(other) || 0));
+    const keep = saved.current;
+    const round = keep && keep.base === base && keep.cd === cd ? keep.round : autoRoundOff(base, cd);
+    const net = r2(base - cd + round);
     return { gross: r2(gross), taxable: r2(taxable), tax: r2(tax), cd, net, round, qty: r2(qty) };
-  }, [lines, oldMetal, cdPct, freight, other]);
+  }, [lines, oldMetal, cdPct, cdRs, freight, other]);
 
   // ---------------------------------------------------------------- save
   const save = async () => {
@@ -372,7 +408,9 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
         walkin.remark.trim() ? `Remark: ${walkin.remark.trim()}` : '',
         walkin.order_no.trim() ? `Order No: ${walkin.order_no.trim()}` : '',
       ].filter(Boolean).join(' | '),
-      old_metal: oldMetal, cd_pct: Number(cdPct) || 0, freight: Number(freight) || 0, other_charges: Number(other) || 0,
+      old_metal: oldMetal, cd_pct: cdRs ? 0 : Number(cdPct) || 0, cd_amt: t.cd, round_off: t.round,
+      freight: Number(freight) || 0, other_charges: Number(other) || 0,
+      store_id: storeId || null, calc_type: saved.current?.calc_type ?? '', against_bill_id: saved.current?.against_bill_id ?? null,
       lines: outLines,
     };
     setSaving(true);
@@ -416,7 +454,9 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
             {/* Serial number, date and M.R. are set by the system */}
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <LockedField label="Bill No." value={no || 'Auto'} style={{ flex: 1.1 }} />
-              <LockedField label="Date" value={dmy(date)} style={{ flex: 1.2 }} />
+              {type === 'PURCHASE' || type === 'PURCHASE_CHALLAN'
+                ? <DateField label="Date" value={date} onChange={setDate} style={{ flex: 1.2 }} />
+                : <LockedField label="Date" value={dmy(date)} style={{ flex: 1.2 }} />}
               <LockedField label="M.R." value={user?.name ?? ''} style={{ flex: 0.9 }} />
             </View>
 
@@ -467,12 +507,15 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
             {kind.hasRef ? (
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <Field label="Party Inv. No." value={refNo} onChangeText={setRefNo} autoCapitalize="characters" style={{ flex: 1 }} />
-                <LockedField label="Party Inv. Date" value={dmy(refDate || date)} style={{ flex: 1 }} />
+                <DateField label="Party Inv. Date" value={refDate || date} onChange={setRefDate} style={{ flex: 1 }} />
               </View>
             ) : null}
 
             {type === 'SALE_RETURN' || type === 'PURCHASE_RETURN' ? (
               <Field label={`Reason${kind.needsReason ? ' *' : ''}`} value={reason} onChangeText={setReason} placeholder="Expiry / Breakage / Rate difference…" />
+            ) : null}
+            {stores.length > 1 && !kind.inward && type !== 'PURCHASE_RETURN' ? (
+              <SelectField label="Store" value={stores.find((s) => s.id === storeId)?.name ?? "Item's own store"} onPress={() => setPicker('store')} />
             ) : null}
           </Card>
 
@@ -636,7 +679,10 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
           <SectionTitle>Bill Sundry</SectionTitle>
           <Card>
             <View style={{ flexDirection: 'row', gap: 10 }}>
-              <Field label="Cash Disc %" value={cdPct} onChangeText={setCdPct} keyboardType="decimal-pad" style={{ flex: 1 }} />
+              <Field label="Cash Disc %" value={cdPct} onChangeText={(v) => { setCdPct(v); setCdRs(''); }} keyboardType="decimal-pad" style={{ flex: 1 }} />
+              <Field label="Cash Disc ₹" value={cdRs} onChangeText={(v) => { setCdRs(v); setCdPct(''); }} keyboardType="decimal-pad" style={{ flex: 1 }} />
+            </View>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
               <Field label="Freight" value={freight} onChangeText={setFreight} keyboardType="decimal-pad" style={{ flex: 1 }} />
               <Field label="Other" value={other} onChangeText={setOther} keyboardType="decimal-pad" style={{ flex: 1 }} />
             </View>
@@ -668,7 +714,7 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
         keyOf={(l) => l.id}
         search={(l) => `${l.name} ${l.city ?? ''} ${l.phone ?? ''} ${l.gstin ?? ''}`}
         onClose={() => setPicker('')}
-        onPick={(l) => { setParty(l); setPicker(''); }}
+        onPick={pickParty}
         header={
           <TouchableOpacity onPress={() => setAllParties((a) => !a)} style={{ paddingVertical: 8 }}>
             <Text style={{ color: C.navy3, fontWeight: '700' }}>{allParties ? '☑' : '☐'} Show all ledgers (not only {kind.partyGroup.split(',').join(' / ')})</Text>
@@ -684,6 +730,17 @@ export const BillEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
             <Text style={st.meta}>{[l.group_name, l.city, l.phone].filter(Boolean).join(' · ')} · Bal {drcr(l.balance)}</Text>
           </View>
         )}
+      />
+
+      <PickerModal<Store>
+        visible={picker === 'store'}
+        title="Select Store"
+        items={[{ id: 0, name: "Item's own store" }, ...stores]}
+        keyOf={(s) => s.id}
+        search={(s) => s.name}
+        onClose={() => setPicker('')}
+        onPick={pickStore}
+        render={(s) => <Text style={st.pickName}>{s.name}</Text>}
       />
 
       {/* Payment mode picker modal triggered by '+' */}

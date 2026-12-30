@@ -32,6 +32,8 @@ export type BillType =
 
 export type VoucherType = 'RECEIPT' | 'PAYMENT' | 'CONTRA' | 'JOURNAL' | 'DEBIT_NOTE' | 'CREDIT_NOTE';
 
+export interface Store { id: number; name: string; status?: string }
+
 export interface Group { id: number; name: string; nature: string; is_system?: number }
 
 export interface Ledger {
@@ -50,6 +52,10 @@ export interface Ledger {
   credit_limit?: number;
   details?: string;
   is_system?: number;
+  /** 'A' / 'B': the sale rate this party is billed at ('' = the item's own rate). */
+  default_selling_rate?: string;
+  /** New ledgers wait for SuperAdmin approval before they can buy on credit. */
+  approval_status?: string;
   balance: number;
 }
 
@@ -82,6 +88,8 @@ export interface Item {
   hsn?: string;
   mrp?: number;
   sale_rate?: number;
+  rate_a?: number;
+  rate_b?: number;
   purchase_rate?: number | null;
   gst_rate?: number;
   stock?: number;
@@ -140,7 +148,10 @@ export interface Bill {
   tax: number;
   /** Jewellery: old silver / gold, signed (− less, + add). */
   old_metal?: number;
+  cd_pct?: number;
   cd_amt?: number;
+  calc_type?: string;
+  store_id?: number | null;
   freight?: number;
   other_charges?: number;
   round_off: number;

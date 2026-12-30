@@ -32,7 +32,7 @@ export const LedgerEntryScreen: React.FC<{ navigation: any; route: any }> = ({ n
   const [isSystem, setIsSystem] = useState(false);
   const [f, setF] = useState({
     name: '', group_id: 0, address: '', city: '', state: 'Chhattisgarh', phone: '', mobile: '', gstin: '',
-    opening: '', opening_type: 'Dr', credit_limit: '', due_days: '',
+    opening: '', opening_type: 'Dr', credit_limit: '', due_days: '', rate_type: '',
   });
   const set = (k: keyof typeof f) => (v: string) => setF((o) => ({ ...o, [k]: v }));
 
@@ -51,6 +51,7 @@ export const LedgerEntryScreen: React.FC<{ navigation: any; route: any }> = ({ n
             phone: l.phone ?? '', mobile: String(det.mobile ?? ''), gstin: l.gstin ?? '',
             opening: l.opening ? String(l.opening) : '', opening_type: l.opening_type ?? 'Dr',
             credit_limit: l.credit_limit ? String(l.credit_limit) : '', due_days: String(det.due_days ?? ''),
+            rate_type: l.default_selling_rate ?? '',
           });
         } else {
           const want = route.params?.group ?? 'Sundry Debtors';
@@ -76,12 +77,14 @@ export const LedgerEntryScreen: React.FC<{ navigation: any; route: any }> = ({ n
       phone: f.phone, gstin: f.gstin.trim().toUpperCase(), opening: Number(f.opening) || 0, opening_type: f.opening_type,
       credit_limit: Number(f.credit_limit) || 0,
       details: { mobile: f.mobile, due_days: Number(f.due_days) || 0 },
+      default_selling_rate: f.rate_type,
     };
     setSaving(true);
     try {
+      let status = '';
       if (id) await LedgerService.update(id, body);
-      else await LedgerService.create(body);
-      Alert.alert('Saved ✓', `Ledger ${body.name} saved.`, [{ text: 'OK', onPress: () => navigation.goBack() }]);
+      else status = (await LedgerService.create(body)).approval_status ?? '';
+      Alert.alert('Saved ✓', `Ledger ${body.name} saved.${status && status !== 'Active' ? `\n${status}: credit sale opens after approval.` : ''}`, [{ text: 'OK', onPress: () => navigation.goBack() }]);
     } catch (e: any) {
       Alert.alert('Could not save', e.message);
     } finally {
@@ -121,7 +124,11 @@ export const LedgerEntryScreen: React.FC<{ navigation: any; route: any }> = ({ n
                   <Field label="Phone" value={f.phone} onChangeText={set('phone')} keyboardType="phone-pad" style={{ flex: 1 }} />
                   <Field label="Mobile" value={f.mobile} onChangeText={set('mobile')} keyboardType="phone-pad" style={{ flex: 1 }} />
                 </View>
-                <Field label="GSTIN" value={f.gstin} onChangeText={set('gstin')} autoCapitalize="characters" maxLength={15} style={{ marginBottom: 0 }} />
+                <Field label="GSTIN" value={f.gstin} onChangeText={set('gstin')} autoCapitalize="characters" maxLength={15} />
+                {group?.name === 'Sundry Debtors' ? (
+                  <Segmented value={f.rate_type} onChange={set('rate_type')} color={accent.main}
+                    options={[{ key: '', label: 'Item Rate' }, { key: 'A', label: 'Rate A' }, { key: 'B', label: 'Rate B' }]} />
+                ) : null}
               </Card>
             </>
           ) : null}

@@ -4,7 +4,7 @@ import {
   Screen, TopBar, Card, Field, SelectField, DateField, SectionTitle, KV, Btn, Loading, PickerModal, Badge, LockedField, ui,
 } from '../components/ui';
 import { VoucherService, LedgerService } from '../api/services';
-import { Ledger, PendingBill, VoucherType } from '../types';
+import { Ledger, PendingBill, VoucherAdj, VoucherType } from '../types';
 import { VOUCHER, accentOf } from '../labels';
 import { C, R } from '../theme';
 import { useAuth } from '../context/AuthContext';
@@ -50,6 +50,8 @@ export const VoucherEntryScreen: React.FC<{ navigation: any; route: any }> = ({ 
   const [jl, setJl] = useState<JLine[]>([{ ledger: null, side: 'Dr', amount: '' }, { ledger: null, side: 'Cr', amount: '' }]);
   const [picker, setPicker] = useState<'' | 'party' | 'bank' | number>('');
   const [allParties, setAllParties] = useState(false);
+  // Bill adjustments to carry over: the saved voucher's, or what was ticked before switching to Dr / Cr lines.
+  const carry = React.useRef<{ partyId: number; list: VoucherAdj[]; mustSend: boolean } | null>(null);
 
   const loadPending = async (p: Ledger, keep?: Record<number, number>) => {
     if (!kind.billKind) return;
@@ -68,6 +70,8 @@ export const VoucherEntryScreen: React.FC<{ navigation: any; route: any }> = ({ 
           const v = await VoucherService.get(editId);
           setNo(v.no); setDate(v.date); setNarration(v.narration ?? '');
           const lines = v.lines ?? [];
+          const main = lines.find((l) => (kind.bankDr ? l.credit : l.debit));
+          if (kind.billKind && main && v.adjustments?.length) carry.current = { partyId: main.ledger_id, list: v.adjustments, mustSend: false };
           const byId = (id: number) => ls.find((l) => l.id === id) ?? null;
           const bankLine = lines.find((l) => (kind.bankDr ? l.debit : l.credit) && ms.some((m) => m.id === l.ledger_id));
           const partyLine = lines.find((l) => l !== bankLine);
@@ -119,6 +123,34 @@ export const VoucherEntryScreen: React.FC<{ navigation: any; route: any }> = ({ 
     if (!amount || amt0 < sum || amt0 === adjusted) setAmount(sum ? String(sum) : '');
   };
 
+  /** Adjustments cut down, from the last one back, so they never exceed the party's amount. */
+  const trim = (list: VoucherAdj[], max: number) => {
+    let left = max;
+    return list.flatMap((a) => {
+      const take = r2(Math.min(left, Number(a.amount)));
+      left = r2(left - take);
+      return take > 0 ? [{ bill_id: a.bill_id, amount: take, remark: a.remark ?? '' }] : [];
+    });
+  };
+  const ticked = () => Object.entries(adj).filter(([, x]) => x > 0).map(([id, x]) => ({ bill_id: Number(id), amount: x, remark: '' }));
+  /** "On account" rows of the saved voucher, as far as the amount still has room for them. */
+  const onAccount = (partyId: number, room: number) =>
+    carry.current?.partyId === partyId ? trim(carry.current.list.filter((a) => !a.bill_id), room) : [];
+
+  /** Same freedom as the desktop's Voucher Modification: every Dr / Cr line can be changed, added or removed. */
+  const toLines = () => {
+    if (party && kind.billKind) {
+      const list = [...ticked(), ...onAccount(party.id, r2(amt0 - adjusted))];
+      if (list.length) carry.current = { partyId: party.id, list, mustSend: true };
+    }
+    const bankSide = kind.bankDr ? 'Dr' : 'Cr';
+    setJl([
+      { ledger: party, side: bankSide === 'Dr' ? 'Cr' : 'Dr', amount },
+      { ledger: bank, side: bankSide, amount },
+    ]);
+    setSimple(false);
+  };
+
   // ---------------------------------------------------------------- save
   const jDr = r2(jl.reduce((s, l) => s + (l.side === 'Dr' ? Number(l.amount) || 0 : 0), 0));
   const jCr = r2(jl.reduce((s, l) => s + (l.side === 'Cr' ? Number(l.amount) || 0 : 0), 0));
@@ -138,13 +170,20 @@ export const VoucherEntryScreen: React.FC<{ navigation: any; route: any }> = ({ 
         { ledger_id: party.id, debit: kind.bankDr ? 0 : a, credit: kind.bankDr ? a : 0 },
       ];
       if (kind.billKind) {
-        adjustments = Object.entries(adj).filter(([, x]) => x > 0).map(([id, x]) => ({ bill_id: Number(id), amount: x, remark: '' }));
+        adjustments = [...ticked(), ...onAccount(party.id, r2(a - adjusted))] as typeof adjustments;
       }
     } else {
       const real = jl.filter((l) => l.ledger && Number(l.amount) > 0);
       if (real.length < 2) { Alert.alert('Entries', 'Enter at least one Dr and one Cr line.'); return; }
       if (jDr !== jCr) { Alert.alert('Not balanced', `Debit ${money(jDr)} and Credit ${money(jCr)} do not match.`); return; }
       lines = real.map((l) => ({ ledger_id: l.ledger!.id, debit: l.side === 'Dr' ? r2(Number(l.amount)) : 0, credit: l.side === 'Cr' ? r2(Number(l.amount)) : 0 }));
+      const c = carry.current;
+      if (kind.billKind && c) {
+        const partyAmt = r2(lines.filter((l) => l.ledger_id === c.partyId).reduce((s, l) => s + (kind.bankDr ? l.credit : l.debit), 0));
+        const total = r2(c.list.reduce((s, x) => s + Number(x.amount), 0));
+        // Left out = the server keeps the saved ones.
+        if (c.mustSend || partyAmt < total) adjustments = trim(c.list, partyAmt) as typeof adjustments;
+      }
     }
     const body = { type, no: no.trim(), date, narration, lines, ...(adjustments ? { adjustments } : {}) };
     setSaving(true);
@@ -223,6 +262,9 @@ export const VoucherEntryScreen: React.FC<{ navigation: any; route: any }> = ({ 
                   sub={bank ? `Bal ${drcr(bank.balance)}` : undefined}
                   onPress={() => setPicker('bank')}
                 />
+                <TouchableOpacity onPress={toLines} style={{ paddingVertical: 6 }}>
+                  <Text style={{ color: accent.main, fontWeight: '800' }}>⇄ Edit Dr / Cr lines (discount, more ledgers)</Text>
+                </TouchableOpacity>
               </>
             ) : null}
           </Card>

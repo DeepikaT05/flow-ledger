@@ -97,6 +97,7 @@ export const LedgerListScreen: React.FC<{ navigation: any; route: any }> = ({ na
                 <View style={{ flex: 1, marginRight: 8 }}>
                   <Text style={st.name} numberOfLines={1}>{l.name}</Text>
                   <Text style={st.meta} numberOfLines={1}>{l.group_name}{l.city ? ` · ${l.city}` : ''}{l.phone ? ` · ${l.phone}` : ''}</Text>
+                  {l.approval_status && l.approval_status !== 'Active' ? <Text style={[st.meta, { color: C.danger, fontWeight: '700' }]}>{l.approval_status}</Text> : null}
                 </View>
                 <Text style={[st.bal, { color: l.balance < -0.004 ? C.cr : l.balance > 0.004 ? C.dr : C.faint }]}>{drcr(l.balance)}</Text>
               </View>

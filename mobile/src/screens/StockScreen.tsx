@@ -1,12 +1,12 @@
 import React, { useCallback, useState } from 'react';
-import { View, Text, FlatList, RefreshControl, TouchableOpacity, StyleSheet, Alert } from 'react-native';
+import { View, Text, ScrollView, FlatList, RefreshControl, TouchableOpacity, StyleSheet, Alert } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { Screen, TopBar, SearchBar, StatStrip, Segmented, Badge, Empty, ErrorBox, Loading, Btn } from '../components/ui';
 import { Scanner } from '../components/Scanner';
 import { useAuth } from '../context/AuthContext';
 import { codeOf, findByCode } from '../utils/codes';
 import { ItemService } from '../api/services';
-import { Batch, Item } from '../types';
+import { Batch, Item, Store } from '../types';
 import { MODULE, C, R } from '../theme';
 import { amt, money } from '../utils/format';
 import { fifoOrder } from '../utils/fifo';
@@ -24,17 +24,23 @@ export const StockScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
+  const [stores, setStores] = useState<Store[]>([]);
+  const [storeId, setStoreId] = useState(0);   // 0 = all stores together
+
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
-    try { setItems(await ItemService.list()); } catch (e: any) { setError(e.message); } finally { setLoading(false); }
-  }, []);
+    setBatches({});
+    setOpen(null);
+    ItemService.stores().then((s) => setStores(s.filter((x) => x.status !== 'Inactive'))).catch(() => {});
+    try { setItems(await ItemService.list(storeId)); } catch (e: any) { setError(e.message); } finally { setLoading(false); }
+  }, [storeId]);
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
   const toggle = async (it: Item) => {
     setOpen((o) => (o === it.id ? null : it.id));
     if (!batches[it.id]) {
-      const bs = await ItemService.batches(it.id).catch(() => [] as Batch[]);
+      const bs = await ItemService.batches(it.id, storeId).catch(() => [] as Batch[]);
       setBatches((m) => ({ ...m, [it.id]: bs }));
     }
   };
@@ -62,6 +68,15 @@ export const StockScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
       <View style={{ paddingHorizontal: 14, paddingTop: 12 }}>
         <Segmented value={filter} onChange={setFilter} color={accent.main}
           options={[{ key: 'all', label: 'All' }, { key: 'in', label: 'In Stock' }, { key: 'out', label: 'Out of Stock' }]} />
+        {stores.length > 1 ? (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8 }}>
+            {[{ id: 0, name: 'ALL STORES' }, ...stores].map((s) => (
+              <TouchableOpacity key={s.id} onPress={() => setStoreId(s.id)} style={[st.chip, s.id === storeId && { backgroundColor: accent.main, borderColor: accent.main }]}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: s.id === storeId ? C.white : C.text }}>{s.name}</Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        ) : null}
       </View>
       {error ? <ErrorBox message={error} onRetry={load} /> : null}
       {loading && !items.length ? <Loading color={accent.main} /> : (
@@ -132,6 +147,7 @@ export const StockScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
 };
 
 const st = StyleSheet.create({
+  chip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, borderWidth: 1, borderColor: C.line, backgroundColor: C.white, marginRight: 6 },
   scanBtn: { width: 46, borderRadius: R.md, backgroundColor: 'rgba(255,255,255,0.2)', alignItems: 'center', justifyContent: 'center' },
   row: { backgroundColor: C.white, borderRadius: R.md, padding: 12, marginBottom: 8, borderWidth: 1, borderColor: C.line },
   name: { fontSize: 15, fontWeight: '800', color: C.text },

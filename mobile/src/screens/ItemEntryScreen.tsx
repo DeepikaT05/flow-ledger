@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, ScrollView, Alert, TouchableOpacity, KeyboardAvoidingView, Platform, StyleSheet } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Screen, TopBar, Card, Field, SectionTitle, Btn, Loading, Stepper, Segmented, ui } from '../components/ui';
+import { Screen, TopBar, Card, Field, SelectField, PickerModal, SectionTitle, Btn, Loading, Stepper, Segmented, ui } from '../components/ui';
 import { QrCode } from '../components/QrCode';
 import { Barcode } from '../components/Barcode';
 import { Scanner } from '../components/Scanner';
 import { ItemService } from '../api/services';
 import { useAuth } from '../context/AuthContext';
-import { Item } from '../types';
+import { Item, Store } from '../types';
 import {
   codeOf, newCode, printLabels, printJewelTags, shareJewelTags, tagBarDots, parseJewelCode, JewelTagData, STICKERS, StickerSize, DEFAULT_SETUP,
 } from '../utils/codes';
@@ -33,6 +33,9 @@ export const ItemEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
   const [saving, setSaving] = useState(false);
   const [item, setItem] = useState<Item | null>(null);
   const [scan, setScan] = useState(false);
+  const [stores, setStores] = useState<Store[]>([]);
+  const [storePick, setStorePick] = useState(false);
+  useEffect(() => { ItemService.stores().then((s) => setStores(s.filter((x) => x.status !== 'Inactive'))).catch(() => {}); }, []);
   const [copies, setCopies] = useState(2);
   // Sticker stock + alignment nudge, remembered on this phone for the shop's label printer.
   const [sticker, setSticker] = useState({ size: DEFAULT_SETUP.size as StickerSize, dpi: '203', offX: '', offY: '' });
@@ -51,7 +54,7 @@ export const ItemEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
   const [f, setF] = useState({
     name: '', company: '', pack: '', unit: isJewel ? 'GM' : 'PCS', hsn: isJewel ? '7113' : '',
     gst_rate: isJewel ? 3 : 18, mrp: '', sale_rate: '', purchase_rate: '',
-    opening_stock: '', min_stock: '', barcode: String(route.params?.barcode ?? ''),
+    opening_stock: '', min_stock: '', barcode: String(route.params?.barcode ?? ''), rate_b: '', store_id: '',
     // Jewellery fields
     gw: '', less: '', nw: '', mkg: '5.00 %', metal: 'SILVER',
   });
@@ -86,6 +89,7 @@ export const ItemEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
         name: it.name, company: it.company ?? '', pack: it.pack ?? '', unit: it.unit ?? (isJewel ? 'GM' : 'PCS'), hsn: it.hsn ?? '',
         gst_rate: Number(it.gst_rate ?? (isJewel ? 3 : 0)), mrp: str(it.mrp), sale_rate: str(it.sale_rate), purchase_rate: str(it.purchase_rate),
         opening_stock: str(it.opening_stock), min_stock: str(it.min_stock), barcode: codeOf(it),
+        rate_b: str(it.rate_b || d.rate_b), store_id: String(d.store_id ?? ''),
         gw, less, nw, mkg, metal: d.jw_metal || 'SILVER',
       });
     }).catch((e) => Alert.alert('Error', e.message)).finally(() => setLoading(false));
@@ -101,6 +105,8 @@ export const ItemEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
 
       const cleanCode = f.barcode.trim();
       if (cleanCode) det.barcode = cleanCode;
+      if (f.store_id) det.store_id = Number(f.store_id);
+      if (f.rate_b || det.rate_b) det.rate_b = n(f.rate_b);
 
       if (isJewel || n(f.gw)) {
         det.jw_gw = n(f.gw);
@@ -115,7 +121,7 @@ export const ItemEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
         ...base,
         name: f.name.trim().toUpperCase(), company: f.company.trim().toUpperCase(), pack: f.pack.trim().toUpperCase(),
         unit: f.unit.trim().toUpperCase() || (isJewel ? 'GM' : 'PCS'), hsn: f.hsn.trim(), gst_rate: f.gst_rate,
-        mrp: n(f.mrp), sale_rate: n(f.sale_rate), purchase_rate: n(f.purchase_rate),
+        mrp: n(f.mrp), sale_rate: n(f.sale_rate), purchase_rate: n(f.purchase_rate), rate_b: n(f.rate_b),
         opening_stock: n(f.opening_stock), min_stock: n(f.min_stock),
         details: det,
       };
@@ -334,6 +340,20 @@ export const ItemEntryScreen: React.FC<{ navigation: any; route: any }> = ({ nav
               <Field label="Sale Rate" value={f.sale_rate} onChangeText={set('sale_rate')} keyboardType="decimal-pad" style={{ flex: 1 }} />
               <Field label="Purc. Rate" value={f.purchase_rate} onChangeText={set('purchase_rate')} keyboardType="decimal-pad" style={{ flex: 1 }} />
             </View>
+            <Field label="Rate B" value={f.rate_b} onChangeText={set('rate_b')} keyboardType="decimal-pad" />
+            {stores.length > 1 ? (
+              <SelectField label="Store" value={stores.find((s) => String(s.id) === f.store_id)?.name ?? stores.find((s) => s.id === 1)?.name} onPress={() => setStorePick(true)} />
+            ) : null}
+            <PickerModal<Store>
+              visible={storePick}
+              title="Select Store"
+              items={stores}
+              keyOf={(s) => s.id}
+              search={(s) => s.name}
+              onClose={() => setStorePick(false)}
+              onPick={(s) => { set('store_id')(String(s.id)); setStorePick(false); }}
+              render={(s) => <Text style={{ fontSize: 15, fontWeight: '700', color: C.text }}>{s.name}</Text>}
+            />
             <View style={st.row}>
               {!id ? <Field label="Opening Qty" value={f.opening_stock} onChangeText={set('opening_stock')} keyboardType="decimal-pad" style={{ flex: 1 }} /> : null}
               <Field label="Min. Stock" value={f.min_stock} onChangeText={set('min_stock')} keyboardType="decimal-pad" style={{ flex: 1, marginBottom: 0 }} />
